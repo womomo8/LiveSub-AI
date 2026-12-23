@@ -54,6 +54,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private long currentRevision;
     private String lastPartialText = "";
 
+    // 当前识别段最新的原始 token 数据。
+    private String[] latestTokens = new String[0];
+    private float[] latestTokenTimestampsSeconds = new float[0];
+
     public SherpaOnnxStreamingEngine() {
         worker = new Thread(
                 this::runWorker,
@@ -708,6 +712,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             OnlineRecognizerResult result =
                     recognizer.getResult(stream);
 
+            updateTokenSnapshot(result);
+
             String text = normalizeText(result.getText());
 
             if (text.length() > 0
@@ -721,9 +727,32 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
+    private void updateTokenSnapshot(
+            OnlineRecognizerResult result) {
+
+        if (result == null) {
+            latestTokens = new String[0];
+            latestTokenTimestampsSeconds = new float[0];
+            return;
+        }
+
+        String[] tokens = result.getTokens();
+        float[] timestamps = result.getTimestamps();
+
+        latestTokens = tokens == null
+                ? new String[0]
+                : tokens.clone();
+
+        latestTokenTimestampsSeconds = timestamps == null
+                ? new float[0]
+                : timestamps.clone();
+    }
+
     private void emitFinalResult() {
         OnlineRecognizerResult result =
                 recognizer.getResult(stream);
+
+        updateTokenSnapshot(result);
 
         String text = normalizeText(result.getText());
 
@@ -781,6 +810,9 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         currentRevision = 0L;
         lastPartialText = "";
 
+        latestTokens = new String[0];
+        latestTokenTimestampsSeconds = new float[0];
+
         latestTimestampUs =
                 SpeechResult.UNKNOWN_TIME_US;
     }
@@ -798,6 +830,11 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
 
         try {
+            SpeechResult.TokenTimestampOrigin origin =
+                    latestTokenTimestampsSeconds.length > 0
+                            ? SpeechResult.TokenTimestampOrigin.SHERPA_SEGMENT_RELATIVE
+                            : SpeechResult.TokenTimestampOrigin.UNAVAILABLE;
+
             current.onResult(new SpeechResult(
                     workerSessionId,
                     workerGeneration,
@@ -807,7 +844,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     lastPartialText,
                     stability,
                     stability == SpeechResult.Stability.FINAL,
-                    latestTimestampUs));
+                    latestTimestampUs,
+                    latestTokens,
+                    latestTokenTimestampsSeconds,
+                    origin));
 
         } catch (Throwable ignored) {
             // Listener failure must not terminate the worker.
@@ -878,6 +918,9 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         currentSegmentId = null;
         currentRevision = 0L;
         lastPartialText = "";
+
+        latestTokens = new String[0];
+        latestTokenTimestampsSeconds = new float[0];
 
         latestTimestampUs =
                 SpeechResult.UNKNOWN_TIME_US;
