@@ -289,6 +289,7 @@ SpeechTimelineResult 是经过时间轴处理层增强后的识别结果。
 - stability
 - isFinal
 - captureArrivalTimeUs
+- asrSegmentStartTimeSeconds
 - startTimeUs
 - endTimeUs
 - timeQuality
