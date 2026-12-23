@@ -297,51 +297,136 @@ D_t=\frac{7}{48000}\times10^6
 
 不能只把 "float[]" 和最近一次音频块的 timestamp 传给 ASR。
 
+
 六、ASR 输入时间轴
 
-6.1 累计采样位置
+6.1 ASR 累计采样位置
 
-每个识别时间段必须维护送入 Sherpa 的累计样本位置。
+每个连续 ASR 输入流必须维护独立的累计样本位置。
 
-设输出采样率为：
+设：
 
-[
-F_{ASR}=16000
-]
-
-送入识别器的每批样本数量为 (M)。
+- F_ASR：ASR 输入采样率。
+- M：当前提交给识别器的样本数量。
+- A_start：当前批次首样本位置。
+- A_end：当前批次结束位置。
 
 则：
 
-[
-A_{end}=A_{start}+M
-]
+A_end = A_start + M
 
-其中 A 是 ASR 输入采样位置。
+当前目标采样率为：
 
-识别器输入位置必须和原始音频时间段映射关联。
+F_ASR = 16000
+
+ASR 输入采样位置必须能够追溯到所属的原始音频时间段和预处理映射。
+
+ASR 输入位置不能代替原始音频采样位置。
 
 6.2 ASR 输入队列
 
-ASR 队列满载、拒绝音频块或取消音频任务时，必须记录被拒绝的样本位置范围。
+ASR 队列满载、拒绝音频块或取消音频任务时，必须记录受影响的输入样本位置范围。
 
-之后的音频不能继续被视为连续输入。
+后续音频不能继续被视为与之前的 ASR 输入连续。
 
-6.3 时间段标识
+发生缺口时，必须通知识别引擎结束或重建当前识别片段。
 
-每个连续 ASR 时间段应具有独立的 segmentId。
+6.3 两种不同的时间段身份
 
-segmentId 用于关联：
+系统必须严格区分以下两个标识：
 
-- ASR 输入样本。
-- 识别结果。
-- partial 更新。
-- final 结果。
-- 字幕记录。
+timelineSegmentId：
 
-segmentId 不替代 sessionId 和 generation。
+- 表示连续音频时间段。
+- 由音频时间轴管理层维护。
+- 用于关联原始音频采样位置、预处理映射和时间锚点。
+- 音频发生缺口或时间轴重建时，应建立新的时间段身份。
 
-sessionId 和 generation 负责会话隔离，segmentId 负责同一会话内部的连续音频段管理。
+segmentId：
+
+- 表示连续 ASR 识别片段。
+- 由识别结果生命周期管理层维护。
+- 用于关联同一识别片段的 PARTIAL、STABLE 和 FINAL 结果。
+- 同一个识别片段的文本修订必须保持相同 segmentId。
+- 识别片段结束后，后续识别必须使用新的 segmentId。
+
+两者不是同一个概念，不得互相替代。
+
+一个 timelineSegmentId 可以关联一个或多个 segmentId。
+
+一个 segmentId 必须明确关联其所属的 timelineSegmentId；无法确定时必须标记不可用，不得伪造。
+
+6.4 会话身份
+
+所有 ASR 输入和识别结果必须保留：
+
+- sessionId
+- generation
+- timelineSegmentId
+- segmentId（识别结果产生后）
+
+sessionId 和 generation 负责会话及代次隔离。
+
+timelineSegmentId 负责连续音频时间段管理。
+
+segmentId 负责连续 ASR 识别片段管理。
+
+不得使用 segmentId 代替 sessionId 或 generation。
+
+6.5 音频不连续时的身份处理
+
+发生以下情况时，必须重新评估当前时间段和识别片段：
+
+- 原始音频采集发生缺口。
+- 音频队列丢帧。
+- ASR 输入队列拒绝音频。
+- 音频来源发生切换。
+- 预处理器时间轴重建。
+- 识别流需要重新建立。
+
+处理要求：
+
+1. 结束缺口之前的连续音频时间段。
+2. 按识别引擎能力处理当前未封存的识别结果。
+3. 正确封存已经完成的识别片段。
+4. 为后续连续音频建立新的 timelineSegmentId。
+5. 为后续识别片段建立新的 segmentId。
+6. 保持当前有效 sessionId 和 generation。
+7. 保留缺口之前已经产生的有效英文字幕。
+
+不得把缺口两侧的音频合并成一个连续时间段。
+
+不得因为识别流重建而删除之前已经生成的英文字幕。
+
+6.6 识别结果关联
+
+SpeechResult 必须携带：
+
+- sessionId
+- generation
+- timelineSegmentId
+- segmentId
+- revision
+- text
+- stability
+- isFinal
+- captureArrivalTimeUs
+
+其中：
+
+- timelineSegmentId 表示连续音频时间段身份。
+- segmentId 表示连续识别片段身份。
+- revision 表示同一识别片段内部的文本修订版本。
+- captureArrivalTimeUs 表示音频采集到达时间，不是媒体播放时间。
+
+SpeechResult 的完整字段和生命周期规则以 ASR_RESULT_CONTRACT.md 为准。
+
+时间轴映射完成后，形成 SpeechTimelineResult。
+
+SpeechTimelineResult 必须保留原始识别结果的会话身份、时间段身份、识别片段身份、文本、状态和 revision，并补充经过验证或明确标记质量的时间信息。
+
+具体时间映射规则以本文件前述章节和 ASR_RESULT_CONTRACT.md 为准。
+
 
 七、Sherpa 识别时间戳
 
