@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.speech;
 
 import java.util.Arrays;
@@ -229,7 +228,9 @@ public final class SpeechResult {
 
         if (Float.isNaN(asrSegmentStartTimeSeconds)
                 || Float.isInfinite(asrSegmentStartTimeSeconds)
-                || asrSegmentStartTimeSeconds < UNKNOWN_TIME_SECONDS) {
+                || (asrSegmentStartTimeSeconds
+                        != UNKNOWN_TIME_SECONDS
+                && asrSegmentStartTimeSeconds < 0.0f)) {
             throw new IllegalArgumentException(
                     "asrSegmentStartTimeSeconds");
         }
