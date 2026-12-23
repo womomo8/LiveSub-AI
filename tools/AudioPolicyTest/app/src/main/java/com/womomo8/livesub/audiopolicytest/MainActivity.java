@@ -113,8 +113,7 @@ public final class MainActivity extends Activity {
             append("是否位于 /system/priv-app：" +
                     (info.sourceDir != null && info.sourceDir.startsWith("/system/priv-app/")) + "\n");
             append("ApplicationInfo.FLAG_SYSTEM：" + ((info.flags & ApplicationInfo.FLAG_SYSTEM) != 0) + "\n");
-            append("ApplicationInfo.FLAG_PRIVILEGED：" +
-                    ((info.flags & ApplicationInfo.FLAG_PRIVILEGED) != 0) + "\n");
+            append("特权应用标志：普通 Android SDK 不公开此标志位，需在设备端验证。\n");
         } catch (Exception e) {
             append("读取应用安装位置失败：" + describe(e) + "\n");
         }
