@@ -3,7 +3,7 @@
 
 - 项目：LiveSub AI
 - 文件：ASR_RESULT_CONTRACT.md
-- 文档版本：1.0
+- 文档版本：1.1
 - 文档状态：正式实施契约
 - 目标设备：CM311-1SA / S905L3A-B
 - 目标系统：Android 9 / API 28 / ARM32
@@ -196,9 +196,29 @@ captureArrivalTimeUs 表示与识别输入相关的音频采集到达时间。
 - 已验证的硬件音频时间戳。
 - 已验证的 token 时间戳起点。
 
-现有 timestampUs 字段在兼容迁移期间可以保留，但其含义必须继续是音频采集到达时间。
+未知时间使用 UNKNOWN_TIME_US 表示，当前值为 -1。
+
+现有 timestampUs 字段是兼容旧代码的别名，含义仍然是音频采集到达时间，不代表媒体播放时间。
+
+该兼容字段应标记为废弃；新代码应使用 captureArrivalTimeUs。
 
 不得擅自改变现有字段的时间语义。
+
+### 5.5 当前数据结构约束
+
+当前 SpeechResult 构造过程必须满足以下约束：
+
+1. sessionId 不得为空。
+2. generation 不得小于 0。
+3. timelineSegmentId 可以为 null，但不得为空字符串。
+4. segmentId 不得为空。
+5. revision 必须大于或等于 1。
+6. text 不得为 null 或空白文本。
+7. stability 不得为 null。
+8. captureArrivalTimeUs 不得小于 UNKNOWN_TIME_US。
+9. isFinal 必须与 stability == FINAL 保持一致。
+
+这些约束是当前数据结构的有效性要求，不得由后续实现随意放宽。
 
 ## 六、SpeechTimelineResult 时间轴增强结果
 
@@ -234,6 +254,8 @@ SpeechTimelineResult 必须完整保留原始 SpeechResult 的：
 - revision。
 
 当输入来源没有提供经过验证的媒体时钟时，不得伪造媒体时间戳。
+
+注意：当前仓库尚未实现独立的 SpeechTimelineResult 数据类。这里定义的是目标时间轴增强结果契约，不代表该类已经存在或已经完成时间映射。
 
 ## 七、时间质量管理
 
@@ -361,6 +383,8 @@ SubtitleRecord.subtitleVersion 用于管理英文文本修订。
 
 不得为了满足接口字段而伪造数据。
 
+带 timelineSegmentId 的会话启动和不连续通知接口必须由具体识别引擎显式实现，不得静默退回不携带时间段身份的旧接口。
+
 ## 十二、字幕管理器职责
 
 字幕管理器必须：
@@ -376,51 +400,110 @@ SubtitleRecord.subtitleVersion 用于管理英文文本修订。
 
 字幕管理器不得依赖某一种特定 ASR 引擎。
 
-## 十三、兼容性与迁移要求
+## 十三、当前代码状态与兼容性要求
 
-当前代码中的 SpeechResult 只有以下字段：
+本节记录当前仓库代码与统一结果契约之间的实际状态。
+
+### 13.1 SpeechResult 当前实现
+
+当前仓库的 SpeechResult 已不再是早期简化结构。
+
+当前代码已经包含以下字段：
 
 - sessionId
 - generation
-- timestampUs
+- timelineSegmentId
+- segmentId
+- revision
 - text
+- stability
 - isFinal
+- captureArrivalTimeUs
 
-这只是简化的早期实现，尚未达到本契约要求。
+此外，为兼容旧代码，当前仍保留：
 
-迁移时必须遵循以下原则：
+- timestampUs
 
-1. 保留现有 sessionId 和 generation 隔离能力。
+timestampUs 是 captureArrivalTimeUs 的兼容别名，已标记为废弃。
+
+它不能被解释为媒体播放时间。
+
+当前 SpeechResult 构造器已经执行身份、文本、版本、状态和时间范围校验，具体约束以第五节为准。
+
+### 13.2 识别引擎当前实现
+
+当前仓库的 SherpaOnnxStreamingEngine 已经实现时间段身份和识别片段身份的传递与管理。
+
+当前代码已经包含：
+
+- 带 timelineSegmentId 的会话启动入口。
+- 带新时间段身份的不连续通知入口。
+- 识别片段身份管理。
+- 识别文本 revision 管理。
+- PARTIAL 和 FINAL 结果输出。
+- 识别结果携带时间段身份。
+- 音频不连续时结束旧识别流并建立新识别流。
+
+以上属于当前源码具备的实现能力，不代表所有边界情况已经通过自动化测试或目标设备验证。
+
+STABLE 是否能够输出，必须以底层识别引擎确实提供可靠稳定性依据为前提，不得仅凭文本暂时不变而输出。
+
+### 13.3 尚未完成的时间轴能力
+
+当前仓库尚未完成独立的 SpeechTimelineResult 时间轴映射实现。
+
+以下内容仍然需要后续实现或验证：
+
+- SpeechTimelineResult 数据结构。
+- sourceId 与时间轴结果的关联。
+- startTimeUs 和 endTimeUs 的生成。
+- timeQuality 状态管理。
+- token 时间戳来源与有效性管理。
+- 采集时间到媒体时间的可靠映射。
+- 时间映射与字幕记录的完整连接。
+
+在这些能力实现之前，不能把 captureArrivalTimeUs 当成媒体时间，也不能把时间轴映射标记为已完成。
+
+### 13.4 兼容性原则
+
+后续修改必须遵循以下原则：
+
+1. 保留 sessionId 和 generation 隔离能力。
 2. timestampUs 继续保持采集到达时间的含义。
-3. 在连接字幕生命周期之前，先实现识别片段身份。
-4. 在连接 PARTIAL 到 SubtitleRecord 之前，先实现 revision 管理。
-5. 时间轴元数据必须从音频输入经过预处理后传递到 ASR。
-6. token 时间戳起点尚未验证时，必须禁止绝对时间转换。
+3. 新代码优先使用 captureArrivalTimeUs。
+4. 保留 segmentId 和 revision 的识别生命周期语义。
+5. 不得让旧接口静默丢失 timelineSegmentId。
+6. 时间轴元数据必须沿音频输入和预处理链路正确传递。
 7. 不得破坏已经正常工作的音频采集能力。
 8. 不得破坏已经核实的 Sherpa API 兼容性。
+9. 不得把尚未实现的时间映射功能写成已完成。
 
 任何迁移步骤都不得悄悄改变现有时间戳字段的含义。
 
-## 十四、实施顺序
+## 十四、后续实施顺序与状态
 
-必须按照实际依赖关系推进：
+必须按照实际依赖关系推进，并以仓库当前代码为准，不能重复实现已经存在的能力。
 
-1. 核实现有 AudioFrame 和预处理器的时间轴元数据。
-2. 建立时间段身份和 ASR 识别片段身份。
-3. 完善 SpeechResult 数据结构。
-4. 在识别引擎中实现片段生命周期和 revision 管理。
-5. 将时间轴信息传递到语音识别输入接口。
-6. 实现 SpeechTimelineResult 时间映射。
-7. 实现字幕记录身份和版本关联。
-8. 将字幕记录连接到 ASR 结果生命周期。
-9. 增加 revision、FINAL、音频缺口和旧会话隔离自动化测试。
-10. 在目标 Android TV 设备上进行实际验证。
+| 顺序 | 工作内容 | 当前状态 |
+|---|---|---|
+| 1 | 核实现有 AudioFrame 和预处理器的时间轴元数据 | 已完成源码核对 |
+| 2 | 建立时间段身份和 ASR 识别片段身份 | 已有代码实现，待完整测试 |
+| 3 | 完善 SpeechResult 数据结构 | 已有代码实现 |
+| 4 | 在识别引擎中实现片段生命周期和 revision 管理 | 已有代码实现，待完整测试 |
+| 5 | 将时间轴信息传递到语音识别结果处理层 | 已有部分实现，继续核对完整链路 |
+| 6 | 实现 SpeechTimelineResult 时间映射 | 待实现 |
+| 7 | 实现字幕记录身份和版本关联 | 待实现 |
+| 8 | 将字幕记录连接到 ASR 结果生命周期 | 待实现 |
+| 9 | 增加 revision、FINAL、音频缺口和旧会话隔离自动化测试 | 待实现 |
+| 10 | 在目标 Android TV 设备上进行实际验证 | 待验证 |
 
 每一步都必须先检查仓库现有代码。
 
 不得重复实现已经存在的能力。
 
 不得把无关修改合并到同一次提交中。
+
+源码中已经存在的实现不能直接等同于自动化测试通过或设备验证通过。
 
 ## 十五、验收标准
 
@@ -443,4 +526,4 @@ SubtitleRecord.subtitleVersion 用于管理英文文本修订。
 
 本文件的存在不代表相关代码已经实现。
 
-所有尚未勾选的项目仍属于待实现或待验证事项。
+所有尚未完成代码实现或必要验证的项目仍属于待实现或待验证事项。
