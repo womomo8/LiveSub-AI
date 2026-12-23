@@ -258,8 +258,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             }
 
             if (pendingDiscontinuityCommand != null) {
-                pendingDiscontinuityCommand.nextTimelineSegmentId =
-                        nextTimelineSegmentId;
+                if (nextTimelineSegmentId != null) {
+                    pendingDiscontinuityCommand.nextTimelineSegmentId =
+                            nextTimelineSegmentId;
+                }
                 return;
             }
 
