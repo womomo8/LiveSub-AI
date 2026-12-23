@@ -529,6 +529,7 @@ SpeechEngine 负责：
 
 各识别引擎可以使用不同的底层 API，但对外输出必须遵守 ASR_RESULT_CONTRACT.md。
 
+
 8.2 识别结果数据结构
 
 SpeechResult 是识别引擎输出的基础结果。
@@ -544,7 +545,11 @@ SpeechResult
  ├── text
  ├── stability
  ├── isFinal
- └── captureArrivalTimeUs
+ ├── captureArrivalTimeUs
+ ├── tokens
+ ├── tokenTimestampsSeconds
+ ├── tokenTimestampOrigin
+ └── tokenTimestampValidity
 
 字段定义：
 
@@ -557,12 +562,23 @@ SpeechResult
 - stability：识别结果状态。
 - isFinal：是否已经完成当前识别片段。
 - captureArrivalTimeUs：音频采集到达时间。
+- tokens：识别引擎提供的原始 token 文本。
+- tokenTimestampsSeconds：识别引擎提供的原始 token 时间戳，单位为秒。
+- tokenTimestampOrigin：原始 token 时间戳的来源及时间语义。
+- tokenTimestampValidity：原始 token 时间戳数组的数据有效性。
 
 timelineSegmentId 尚不可用时，必须明确表示不可用，不得伪造时间段身份。
 
 captureArrivalTimeUs 只能表示音频采集到达时间，不得将其直接当作媒体播放时间或字幕绝对时间。
 
-SpeechResult 的完整字段规则以 ASR_RESULT_CONTRACT.md 为准。
+tokenTimestampsSeconds 必须保留原始 ASR 时间语义，不得直接解释为 elapsedRealtime、媒体播放时间或绝对字幕时间。
+
+tokenTimestampOrigin 与 tokenTimestampValidity 必须分别管理。
+
+Token 数据属于可选数据。缺失或无效不得导致有效英文识别文本被丢弃。
+
+SpeechResult 的完整字段和生命周期规则以 ASR_RESULT_CONTRACT.md 为准。
+
 
 8.3 识别结果生命周期
 
@@ -616,6 +632,7 @@ revision 只表示同一个识别片段内部的文本修订版本。
 
 不同 segmentId 之间不得共用 revision 计数器。
 
+
 8.5 时间轴结果与识别结果分离
 
 SpeechResult 不负责伪造或推断尚未验证的媒体时间。
@@ -636,21 +653,42 @@ SpeechTimelineResult
  ├── text
  ├── stability
  ├── isFinal
+ ├── captureArrivalTimeUs
+ ├── tokens
+ ├── tokenTimestampsSeconds
+ ├── tokenTimestampOrigin
+ ├── tokenTimestampValidity
+ ├── token 时间锚点验证状态
  ├── startTimeUs
  ├── endTimeUs
- ├── timeQuality
- ├── tokens
- ├── tokenTimestamps
- ├── tokenTimestampOrigin
- └── tokenTimestampValidity
+ └── timeQuality
 
-SpeechTimelineResult 必须保留原始 SpeechResult 的会话身份、识别片段身份、文本、状态和 revision。
+字段语义：
+
+- 原始识别身份、文本和状态必须从 SpeechResult 保留。
+- captureArrivalTimeUs 保留原始音频采集到达时间，仅用于追溯和诊断。
+- tokens 保留原始识别 token。
+- tokenTimestampsSeconds 保留原始 ASR 秒级时间戳，不得覆盖或改写。
+- tokenTimestampOrigin 保留原始时间戳来源及时间语义。
+- tokenTimestampValidity 保留原始时间戳数组的有效性。
+- token 时间锚点验证状态独立表示原始时间戳与音频采样位置或绝对时间之间的对应关系是否已经验证。
+- startTimeUs 和 endTimeUs 表示时间轴处理层生成的字幕时间范围。
+- timeQuality 表示整体字幕时间范围的质量。
+
+原始 token 时间戳与映射后的采样位置、绝对时间属于不同数据。
+
+未来如果需要增加映射后的 token 采样位置或绝对时间，必须使用独立字段，明确单位、时间基准和映射质量，不得复用 tokenTimestampsSeconds。
 
 时间信息必须区分已验证、估算、相对采样位置和不可用等情况。
 
 Sherpa token 时间戳的起点语义尚未经过源码核实和实际验证时，不得直接转换为绝对字幕时间。
 
-具体时间映射规则以 AUDIO_TIMELINE_SPEC.md 为准。
+时间信息不可用时，必须明确标记，不得伪造时间，也不得因此丢弃有效英文文本。
+
+具体时间映射规则以 AUDIO_TIMELINE_SPEC.md 和 ASR_RESULT_CONTRACT.md 为准。
+
+当前仓库尚未实现独立的 SpeechTimelineResult 数据类。本节定义的是目标数据契约，不代表该类已经实现或时间映射已经完成。
+
 
 8.6 音频不连续与识别片段管理
 
