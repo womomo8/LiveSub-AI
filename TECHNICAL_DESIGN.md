@@ -1,991 +1,1606 @@
 LiveSub AI — 技术设计规范
 
-项目名称： LiveSub AI
-中文名称： 实时智能字幕
-GitHub： "womomo8/LiveSub-AI"
-文档名称： TECHNICAL_DESIGN.md
-文档性质： 工程技术设计规范
-适用范围： LiveSub AI 全部开发阶段
+项目名称：LiveSub AI
+中文名称：实时智能字幕
+仓库：womomo8/LiveSub-AI
+文档性质：正式技术设计规范
+文档版本：2.0
+修订日期：2026-12-23
+适用架构：ARCHITECTURE.md 2.0
 
 ---
 
 一、文档目的
 
-本文档用于规定 LiveSub AI 的工程组织、模块职责、技术选型、数据结构、模块接口、通信协议和实现约束。
+本文档定义 LiveSub AI 的具体技术设计，包括：
 
-本文档与以下项目文档共同构成正式开发依据：
+1. Android 工程结构。
+2. 服务与进程边界。
+3. 音频输入接口。
+4. 音频数据传输。
+5. 英文语音识别接口。
+6. 中文翻译接口。
+7. 字幕数据模型。
+8. 字幕调度机制。
+9. 系统字幕显示接口。
+10. 会话与异步任务管理。
+11. 线程和队列管理。
+12. 持久化与缓存。
+13. 服务生命周期。
+14. 故障恢复。
+15. 资源管理和性能监控。
+16. 测试与验收。
 
-- README.md：项目介绍和产品定位。
-- ROADMAP.md：开发规划和进度。
-- ARCHITECTURE.md：最终产品架构和不可改变的原则。
-- TECHNICAL_DESIGN.md：具体工程技术设计。
+本文档必须与 ARCHITECTURE.md 和 ARCHITECTURE_DECISIONS.md 保持一致。
 
-如果实现方案与 ARCHITECTURE.md 的核心原则冲突，必须优先遵守 ARCHITECTURE.md，并修正实现方案。
+本文档定义的是目标技术设计，不代表所有模块已经完成实现。
 
-本文件不是临时测试方案，也不是普通字幕演示程序的设计。
-
-所有工程设计均以最终产品为目标。
+---
 
 二、目标运行环境
 
 2.1 当前主要目标设备
 
-项目| 当前目标
+项目| 目标
 设备| CM311-1SA
 SoC| Amlogic S905L3A-B
 系统| Android TV 9
 API| 28
-CPU 架构| ARM32
 ABI| armeabi-v7a
-内存| 2GB RAM
-操作方式| 电视遥控器
-系统状态| Root 已确认
+CPU 架构| ARM32
+RAM| 2GB
+系统权限| Root 已确认，具体特权权限待验证
 
-2.2 兼容原则
+2.2 兼容性原则
 
-工程必须考虑：
+所有原生推理库、音频库和第三方运行时必须检查：
 
-- Android 9 API 兼容。
-- ARM32 原生库兼容。
-- 2GB 内存运行限制。
-- Android TV 前台和后台服务生命周期。
-- 系统音频权限限制。
-- 不同 ROM 的权限差异。
-- 长时间运行的资源管理。
+- ARM32 ABI。
+- Android API 兼容性。
+- NDK 运行时兼容性。
+- JNI 调用兼容性。
+- 依赖库完整性。
+- 模型格式兼容性。
+- 实际运行内存。
 
-不得默认使用只支持 ARM64 的原生库。
+不得仅凭 ARM64 设备运行成功，就认为 ARM32 电视盒能够运行。
 
-不得默认依赖 Android 10 或更高版本才提供的系统接口。
+不得仅凭模型文件能够复制到电视盒，就认为模型能够加载。
 
-如果某项功能在 Android 9 上需要特殊权限，必须明确记录权限要求和实际部署方式。
+2.3 基础技术原则
 
-三、工程总体组织
+优先采用：
 
-3.1 工程组织原则
+- Android 原生服务能力。
+- Java/Kotlin 管理层。
+- 必要的 C/C++ 原生推理和音频组件。
+- 明确的 JNI 接口。
+- 可替换的模型推理接口。
+- 有界缓冲区和有界任务队列。
 
-采用：
+具体语言和构建模块的划分应根据依赖情况确定，不为追求技术形式而增加复杂度。
 
-一个 GitHub 仓库、一个 Android 工程、多个内部功能模块。
+---
 
-不把 ASR、翻译、字幕管理和音频输入拆成互相依赖的独立产品。
+三、工程结构设计
 
-各模块通过明确接口通信。
+LiveSub AI 使用一个 GitHub 仓库和一个 Android 产品工程。
 
-模块内部实现可以替换，但公共接口必须保持稳定。
+内部按职责组织代码。
 
-第一版优先采用便于 Android 9 和 ARM32 构建的工程组织方式，不为了追求复杂的模块化而增加不必要的构建负担。
-
-3.2 推荐工程目录
+建议逻辑结构：
 
 LiveSub-AI/
 │
-├── README.md
-├── ROADMAP.md
-├── ARCHITECTURE.md
-├── TECHNICAL_DESIGN.md
-│
-├── settings.gradle
-├── build.gradle
-├── gradle.properties
-│
 ├── app/
-│   ├── build.gradle
-│   └── src/main/
-│       ├── AndroidManifest.xml
-│       ├── java/com/womomo8/livesubai/
-│       │   ├── MainActivity.java
-│       │   ├── service/
-│       │   ├── settings/
-│       │   └── controller/
-│       └── res/
+│   ├── MainActivity
+│   ├── settings/
+│   └── service/
 │
 ├── core/
 │   ├── session/
-│   ├── coordinator/
 │   ├── lifecycle/
-│   └── event/
+│   ├── coordinator/
+│   └── events/
 │
 ├── audio/
-│   ├── api/
-│   ├── model/
+│   ├── input/
 │   ├── processing/
-│   ├── system/
-│   └── player/
+│   ├── buffer/
+│   ├── clock/
+│   └── transport/
 │
 ├── speech/
-│   ├── api/
-│   ├── model/
 │   ├── engine/
-│   └── processing/
+│   ├── recognition/
+│   ├── result/
+│   └── model/
 │
 ├── translation/
-│   ├── api/
-│   ├── model/
 │   ├── engine/
-│   └── cache/
+│   ├── queue/
+│   ├── result/
+│   └── model/
 │
 ├── subtitle/
 │   ├── model/
 │   ├── repository/
-│   ├── state/
-│   └── mode/
+│   ├── status/
+│   └── version/
 │
 ├── scheduler/
-│   ├── clock/
+│   ├── timeline/
 │   ├── queue/
-│   └── synchronization/
+│   ├── clock/
+│   └── recovery/
 │
 ├── presentation/
-│   ├── service/
-│   ├── window/
-│   ├── renderer/
-│   └── style/
+│   ├── backend/
+│   ├── overlay/
+│   ├── style/
+│   └── controller/
 │
 ├── integration/
-│   ├── system/
+│   ├── systemaudio/
 │   ├── player/
 │   └── protocol/
 │
 ├── storage/
 │   ├── database/
-│   ├── configuration/
+│   ├── preferences/
 │   └── cache/
 │
-└── docs/
-    ├── protocols/
-    ├── models/
-    └── testing/
+├── monitoring/
+│   ├── metrics/
+│   ├── diagnostics/
+│   └── logging/
+│
+├── docs/
+│
+├── README.md
+├── ROADMAP.md
+├── ARCHITECTURE.md
+├── TECHNICAL_DESIGN.md
+└── ARCHITECTURE_DECISIONS.md
 
-说明：
+以上为逻辑组织建议。
 
-1. 上述目录表示逻辑模块和推荐源码组织。
-2. 不要求每个目录都必须独立成为 Gradle 子工程。
-3. 只有在确实需要独立构建、依赖隔离或复用时，才建立独立 Gradle module。
-4. 对外接口和内部实现必须分离。
-5. 最终目录可以根据实际构建要求调整，但不得破坏模块职责。
+最终是否将这些目录拆成独立 Gradle 模块，必须根据真实依赖关系决定。
 
-四、技术选型
+不得为了目录数量增加构建复杂度。
 
-4.1 Android 开发
+---
 
-主要采用 Android 原生开发方式。
+四、系统服务和进程设计
 
-推荐：
+4.1 总体设计
 
-- Java：Android 主体逻辑。
-- Android SDK：系统接口。
-- Gradle：工程构建。
-- Android Service：后台处理和生命周期管理。
-- Binder/AIDL：跨进程通信候选方案。
-- SQLite：结构化字幕记录和必要的持久化。
-- SharedPreferences：轻量配置。
+系统分为三个逻辑区域：
 
-Kotlin、C/C++ 或其他技术可以在确有必要时用于特定模块，但不得无理由增加多套技术栈。
+1. 音频接入区域。
+2. 核心字幕引擎区域。
+3. 字幕显示区域。
 
-4.2 原生计算引擎
+这些是逻辑职责边界，不代表必须创建三个独立 Android 进程。
 
-ASR 或翻译引擎如果需要原生计算，可以使用 JNI 和 C/C++。
+4.2 音频接入服务
 
-必须确认：
+职责：
 
-- 支持 armeabi-v7a。
-- 能在 Android 9 上运行。
-- 依赖库完整。
-- 内存占用适合 2GB RAM。
-- 模型文件格式与推理引擎兼容。
+- 系统音频采集。
+- 音频输入状态管理。
+- 音频帧生成。
+- 共享缓冲区写入。
+- 音频输入异常检测。
+- 输入服务恢复。
 
-不能只因为某个模型在电脑上运行成功，就认为它适合电视盒。
+系统音频采集必须使用经过验证的 Android 9 权限和音频接口。
 
-4.3 构建配置
+不能假设普通应用、Root 应用或放入 priv-app 的 APK 自动拥有所有音频特权。
 
-正式工程应统一管理：
+4.3 核心字幕引擎服务
 
-- compileSdk。
-- minSdk。
-- targetSdk。
-- Java 版本。
-- Gradle 插件版本。
-- 第三方依赖版本。
-- ABI 配置。
-- 原生库版本。
+职责：
 
-具体版本必须根据构建环境、Android 9 兼容性和依赖实际要求确定。
-
-不得使用未经验证的最新依赖版本。
-
-五、模块职责与依赖关系
-
-5.1 app
-
-负责：
-
-- 主界面。
-- 用户设置。
-- 字幕服务启动和停止。
-- 字幕显示模式控制。
-- 状态展示。
-- 用户操作入口。
-
-app 不直接实现语音识别和翻译算法。
-
-5.2 core
-
-负责：
-
-- 系统生命周期协调。
-- 播放会话管理。
-- 模块之间的事件协调。
-- 任务状态管理。
-- 异常隔离。
-- 会话代次检查。
-
-core 不依赖某个具体 ASR 或翻译模型。
-
-5.3 audio
-
-负责：
-
-- 音频输入。
-- 音频格式转换。
-- 音频帧缓存。
-- 音频分段。
-- 输入状态管理。
-- 时间戳传递。
-
-音频输入来源可以是：
-
-1. Android 系统音频。
-2. 兼容播放器直接提供的音频。
-3. 未来经过验证的其他音频来源。
-
-所有来源必须转换为统一音频数据结构。
-
-5.4 speech
-
-负责：
-
+- 会话管理。
+- 音频数据接收。
+- 音频格式处理。
 - 英文语音识别。
-- 识别任务管理。
-- 识别结果处理。
-- 英文文本输出。
-- 字幕时间信息关联。
+- 中文翻译。
+- 字幕记录管理。
+- 字幕时间调度。
+- 资源管理。
+- 运行状态监控。
 
-语音识别模块不得依赖中文翻译成功。
+核心引擎内部应当采用明确的模块接口，防止识别、翻译和调度互相直接控制。
 
-5.5 translation
+4.4 字幕显示服务
 
-负责：
+职责：
 
-- 英文到中文翻译。
-- 翻译任务队列。
-- 翻译状态管理。
-- 翻译结果缓存。
-- 超时和失败处理。
-- 翻译引擎替换。
+- 创建字幕显示窗口。
+- 接收显示任务。
+- 管理字幕模式。
+- 更新字幕内容。
+- 隐藏和恢复字幕。
+- 服务异常后重建显示。
 
-VoxNexus 的成熟离线翻译能力可以作为本模块的复用来源，但 LiveSub AI 必须具有独立运行能力。
+显示层是否采用独立进程，需要通过 2GB RAM 设备上的稳定性测试决定。
 
-5.6 subtitle
+4.5 IPC 原则
 
-负责：
+跨进程通信主要用于：
 
-- 字幕数据模型。
-- 英文字幕记录。
-- 中文字幕记录。
-- 字幕状态。
-- 字幕查询。
-- 字幕保存和更新。
+- 服务控制。
+- 会话事件。
+- 状态变化。
+- 少量元数据。
+- 音频缓冲区管理。
+- 错误和诊断信息。
 
-字幕记录必须独立于显示调度队列。
+实时音频大块数据优先使用共享内存传递。
 
-5.7 scheduler
+不得通过高频 Binder 调用不断复制大块音频数据。
 
-负责：
+---
 
-- 播放时间管理。
-- 字幕时间同步。
-- 字幕显示队列。
-- 队列重建。
-- 播放跳转处理。
-- 暂停和恢复处理。
+五、统一音频输入接口
 
-不能把音频时钟作为字幕数据的唯一依据。
+5.1 AudioInput
 
-5.8 presentation
-
-负责：
-
-- 系统级字幕显示。
-- 字幕窗口管理。
-- 字体和位置。
-- 字幕布局。
-- 四种显示模式。
-- 字幕显示总开关。
-
-显示模块不得负责识别和翻译。
-
-5.9 integration
-
-负责：
-
-- Android 系统音频适配。
-- 系统服务接入。
-- 播放器音频适配。
-- 播放器状态通信。
-- 外部接口协议。
-
-所有适配器必须通过统一接口进入音频层。
-
-5.10 storage
-
-负责：
-
-- 字幕数据持久化。
-- 配置保存。
-- 翻译缓存。
-- 必要的模型和运行状态信息。
-
-不能将临时显示队列当作唯一字幕存储。
-
-六、模块依赖规则
-
-模块依赖必须遵守以下原则：
-
-app
- │
- ▼
-core
- │
- ├── audio
- ├── speech
- ├── translation
- ├── subtitle
- ├── scheduler
- ├── presentation
- └── storage
-
-integration
- │
- └── audio 的统一输入接口
-
-具体要求：
-
-1. app 负责用户操作和服务管理。
-2. core 负责协调模块，不实现具体算法。
-3. audio 只负责音频输入和处理。
-4. speech 只负责识别。
-5. translation 只负责翻译。
-6. subtitle 负责字幕数据。
-7. scheduler 负责时间调度。
-8. presentation 负责显示。
-9. integration 负责外部接入。
-10. storage 负责持久化。
-
-禁止以下依赖：
-
-- translation 决定英文字幕是否存在。
-- presentation 直接修改 ASR 内部状态。
-- scheduler 负责永久保存字幕。
-- 某个播放器直接调用某个翻译模型。
-- 某个音频来源决定字幕数据结构。
-- 某个具体模型成为 core 的强制依赖。
-
-七、统一音频数据协议
-
-7.1 AudioFrame
-
-所有音频输入必须转换成统一数据结构。
-
-逻辑字段：
-
-字段| 类型| 说明
-sessionId| String| 播放会话标识
-generation| long| 会话代次
-sourceId| String| 音频来源
-sequence| long| 音频帧序号
-timestampUs| long| 音频时间戳
-sampleRate| int| 采样率
-channels| int| 声道数
-encoding| enum| 音频格式
-data| byte[]| 音频数据
-
-音频帧必须能够追踪来源、顺序和时间。
-
-7.2 内部标准音频格式
-
-建议统一采用：
-
-- PCM。
-- 16-bit。
-- 16 kHz。
-- 单声道。
-
-此格式作为 ASR 输入标准候选方案。
-
-如果实际识别引擎要求其他格式，由音频处理层转换，不允许让不同音频来源分别改变 ASR 内部接口。
-
-7.3 音频时间戳
-
-必须区分：
-
-- 音频帧时间戳。
-- 播放器播放时间。
-- 系统单调时钟。
-- 字幕显示时间。
-
-这些时间不能直接混用。
-
-时间转换和校准必须由统一时钟管理模块负责。
-
-八、统一播放器接入协议
-
-8.1 设计目的
-
-从第一版开始支持未来播放器接入。
-
-未来 TVBox、蜂蜜影视等兼容播放器只需要提供音频和必要的播放时间信息。
-
-字幕核心系统不因播放器变化而重写。
-
-8.2 PlayerAudioBridge
+所有音频来源必须实现统一 AudioInput 接口。
 
 逻辑接口：
 
-public interface PlayerAudioBridge {
+interface AudioInput {
+    void initialize(AudioInputConfig config);
 
-    void onSessionStart(PlaybackSession session);
+    void start(AudioSession session);
 
-    void onAudioFrame(AudioFrame frame);
+    void stop();
 
-    void onPlaybackEvent(PlaybackEvent event);
+    AudioInputState getState();
 
-    void onClockUpdate(PlaybackClockInfo clock);
+    void setAudioFrameListener(AudioFrameListener listener);
 
-    void onSessionEnd(String sessionId);
+    void release();
 }
 
-此接口定义为逻辑协议。
+该接口是逻辑定义，实际实现需要结合 Android 服务和 IPC 结构确定。
 
-实际跨进程通信可以采用 Binder/AIDL、其他 Android IPC 方式，或者由同进程适配器实现。
+系统音频和播放器音频分别实现适配器，但不得各自实现一套识别和翻译流程。
 
-8.3 播放事件
+5.2 音频来源类型
 
-统一事件：
+建议统一定义：
 
-SESSION_START
-AUDIO_DATA
-PLAY
-PAUSE
-RESUME
-SEEK
-STOP
-SESSION_END
-CLOCK_UPDATE
+SYSTEM_AUDIO
+PLAYER_AUDIO
 
-每个事件必须关联正确的播放会话。
+每个来源具有独立 sourceId。
 
-8.4 播放器适配器
+同一会话内应避免两个音频来源意外同时向识别引擎输入同一段音频。
 
-每个播放器适配器负责：
+来源切换必须有明确的会话和时间处理规则。
 
-- 获取播放器音频。
-- 转换音频格式。
-- 提供时间信息。
-- 传递播放状态。
-- 管理播放器会话。
+5.3 AudioFrame 数据结构
 
-播放器适配器不负责：
+统一音频帧至少包含：
 
-- 英文语音识别。
-- 中文翻译。
-- 字幕永久存储。
-- 字幕显示调度。
-- 字幕引擎生命周期。
+AudioFrame
+ ├── sessionId
+ ├── generation
+ ├── sourceId
+ ├── sequence
+ ├── timestampUs
+ ├── sampleRate
+ ├── channels
+ ├── encoding
+ └── data
 
-未来新增播放器时，只扩展适配器。
+字段定义：
 
-8.5 通信技术
+字段| 用途
+sessionId| 播放会话标识
+generation| 会话代次
+sourceId| 音频来源
+sequence| 音频帧序号
+timestampUs| 音频时间戳
+sampleRate| 采样率
+channels| 声道数
+encoding| 音频编码格式
+data| 音频数据
 
-Binder/AIDL 是跨进程接入的优先候选方案。
+sequence 用于检测丢帧、重复帧和乱序。
 
-正式协议需要考虑：
+timestampUs 必须有明确时间基准，不能只定义一个数字而不定义其来源。
 
-- 音频数据传输效率。
-- 大数据块的传递成本。
-- 缓冲区管理。
-- 客户端断开。
-- 服务重启。
-- 会话隔离。
-- 版本兼容。
+5.4 音频处理标准
 
-如果直接通过 Binder 传输音频数据造成开销，应采用共享内存或其他适当的数据通道。
+内部建议采用：
 
-协议本身不得绑定某一种传输实现。
+- PCM16。
+- 16kHz。
+- 单声道。
 
-九、语音识别接口
+这是候选标准，最终根据 ASR 引擎输入要求确定。
 
-统一接口：
+不同输入格式必须在音频处理层转换。
 
-public interface SpeechRecognizer {
+转换过程不能破坏音频时间关系。
 
+5.5 音频帧处理规则
+
+每个音频帧必须经过：
+
+1. 会话有效性检查。
+2. 代次检查。
+3. 序号检查。
+4. 时间戳检查。
+5. 格式检查。
+6. 缓冲区容量检查。
+7. 必要的音频格式转换。
+8. 交付识别引擎。
+
+不符合当前会话的数据必须丢弃，并记录诊断原因。
+
+---
+
+六、音频共享内存和 IPC 设计
+
+6.1 目标
+
+系统音频接入服务与核心字幕引擎之间，需要高效传递连续音频数据。
+
+优先使用共享内存环形缓冲区。
+
+Binder/AIDL 负责控制和状态通信。
+
+6.2 环形缓冲区逻辑
+
+Audio Producer
+      |
+      v
++-------------------------+
+|     Shared Memory       |
+|                         |
+|  Frame 001              |
+|  Frame 002              |
+|  Frame 003              |
+|  Frame 004              |
+|  ...                    |
++-------------------------+
+      |
+      v
+Audio Consumer
+      |
+      v
+Audio Processing
+
+6.3 缓冲区元数据
+
+每个缓冲区需要管理：
+
+- bufferId。
+- sessionId。
+- generation。
+- readPosition。
+- writePosition。
+- capacity。
+- frameSequence。
+- frameTimestamp。
+- bufferState。
+
+实际读写同步机制需要在 Android 9 环境下验证。
+
+6.4 缓冲区满处理
+
+缓冲区必须有上限。
+
+发生缓冲区满时：
+
+1. 记录缓冲区满事件。
+2. 检查消费者处理速度。
+3. 统计丢帧。
+4. 根据实时语音处理策略恢复正常输入。
+5. 不得无限增加内存。
+
+不能通过无上限缓存来掩盖识别速度不足。
+
+6.5 服务断开处理
+
+如果音频服务或核心引擎崩溃：
+
+- 旧共享缓冲区不得直接视为有效。
+- 重新确认 sessionId 和 generation。
+- 重新初始化缓冲区。
+- 检查音频来源是否仍在播放。
+- 恢复后建立新的有效输入状态。
+
+具体共享内存 API、同步方式和缓冲区容量属于待验证实现。
+
+---
+
+七、播放会话管理
+
+7.1 AudioSession
+
+每次有效播放会话必须建立独立标识。
+
+逻辑结构：
+
+AudioSession
+ ├── sessionId
+ ├── generation
+ ├── sourceId
+ ├── startTime
+ ├── playbackState
+ ├── clockState
+ └── sessionStatus
+
+7.2 会话状态
+
+建议状态：
+
+IDLE
+INITIALIZING
+ACTIVE
+PAUSED
+SEEKING
+RECOVERING
+STOPPING
+ENDED
+ERROR
+
+状态变化必须经过统一会话管理器。
+
+7.3 会话开始
+
+收到有效播放开始事件：
+
+1. 创建 sessionId。
+2. 设置 generation。
+3. 初始化音频输入。
+4. 初始化音频时间基准。
+5. 初始化识别状态。
+6. 建立字幕记录上下文。
+7. 开始音频处理。
+
+7.4 暂停
+
+暂停不应删除当前会话字幕。
+
+应暂停或冻结时间推进，并保存必要的会话状态。
+
+7.5 恢复
+
+恢复时重新确认：
+
+- 音频来源。
+- 播放状态。
+- 时间基准。
+- 缓冲区状态。
+
+不得盲目继续使用已经失效的时间戳。
+
+7.6 SEEK
+
+SEEK 是当前会话内的时间位置变化。
+
+处理流程：
+
+1. 标记旧调度任务失效。
+2. 更新媒体时间基准。
+3. 更新时钟映射。
+4. 清理不再适用的显示任务。
+5. 根据有效字幕记录重建调度。
+
+普通 SEEK 不必然创建新的 sessionId。
+
+7.7 新播放会话
+
+更换视频或播放来源时：
+
+1. 结束旧会话。
+2. 增加 generation。
+3. 创建新 sessionId。
+4. 初始化新音频来源。
+5. 建立新字幕上下文。
+
+---
+
+八、英文语音识别接口
+
+8.1 SpeechEngine
+
+识别引擎通过统一接口接入。
+
+逻辑定义：
+
+interface SpeechEngine {
     void initialize(SpeechConfig config);
 
-    void startSession(PlaybackSession session);
+    void startSession(AudioSession session);
 
-    void processAudio(AudioFrame frame);
+    void acceptAudio(AudioFrame frame);
 
-    void stopSession(String sessionId);
+    void stopSession();
 
     void release();
 
+    SpeechEngineState getState();
 }
 
-识别结果：
+识别引擎不得直接操作字幕窗口。
 
-RecognitionResult
-    resultId
-    sessionId
-    generation
-    text
-    startTimeUs
-    endTimeUs
-    confidence
-    isFinal
+8.2 识别结果
 
-要求：
+逻辑结构：
 
-1. 英文识别结果优先输出。
-2. 中间识别结果与最终识别结果需要区分。
-3. 识别结果必须有会话标识。
-4. 识别结果必须有时间信息。
-5. 识别异常不能删除之前已经保存的字幕。
-6. ASR 引擎必须能够替换。
+SpeechResult
+ ├── sessionId
+ ├── generation
+ ├── resultId
+ ├── startTimeUs
+ ├── endTimeUs
+ ├── text
+ ├── stability
+ ├── isFinal
+ └── revision
 
-具体模型和推理框架以目标设备实测结果为准。
+8.3 临时识别结果
 
-十、翻译接口
+ASR 可能连续更新尚未完成的句子。
 
-统一接口：
+系统必须区分：
 
-public interface TranslationEngine {
+- PARTIAL：临时结果。
+- STABLE：稳定结果。
+- FINAL：已完成结果。
 
+临时结果可以更新显示，但不能无限生成新的字幕记录。
+
+稳定结果应当进入正式字幕记录流程。
+
+8.4 英文字幕生成顺序
+
+严格遵循：
+
+ASR Result
+    |
+    v
+Result Validation
+    |
+    v
+English Subtitle Record
+    |
+    v
+Subtitle Repository
+    |
+    +------> Display Scheduler
+    |
+    +------> Translation Queue
+
+英文字幕保存和显示不能等待中文翻译。
+
+8.5 ASR 异常
+
+识别异常时：
+
+- 记录错误。
+- 停止无效识别任务。
+- 检查音频输入。
+- 检查模型状态。
+- 按策略恢复识别。
+- 保留已经保存的字幕。
+
+---
+
+九、中文翻译接口
+
+9.1 TranslationEngine
+
+翻译引擎必须通过统一接口接入。
+
+逻辑定义：
+
+interface TranslationEngine {
     void initialize(TranslationConfig config);
 
-    void translate(TranslationRequest request,
-                   TranslationCallback callback);
+    TranslationResult translate(TranslationRequest request);
 
-    void cancel(String requestId);
+    void cancel(String taskId);
 
     void release();
 
+    TranslationEngineState getState();
 }
 
-翻译请求至少包含：
+实际实现可以使用同步或异步调用，但外部必须有明确任务状态和取消机制。
+
+9.2 TranslationRequest
 
 TranslationRequest
-    requestId
-    sessionId
-    generation
-    subtitleId
-    sourceLanguage
-    targetLanguage
-    sourceText
+ ├── taskId
+ ├── sessionId
+ ├── generation
+ ├── subtitleId
+ ├── subtitleVersion
+ ├── sourceLanguage
+ ├── targetLanguage
+ └── sourceText
 
-翻译结果至少包含：
+默认语言方向：
+
+English -> Chinese
+
+9.3 TranslationResult
 
 TranslationResult
-    requestId
-    subtitleId
-    translatedText
-    status
+ ├── taskId
+ ├── sessionId
+ ├── generation
+ ├── subtitleId
+ ├── subtitleVersion
+ ├── translatedText
+ ├── status
+ └── errorCode
 
-状态：
+9.4 翻译队列
 
-PENDING
-RUNNING
-SUCCESS
-FAILED
-TIMEOUT
-CANCELLED
+翻译队列必须有容量限制。
 
-翻译必须独立异步运行。
+支持：
 
-英文字幕不能等待翻译返回。
+- 排队。
+- 去重。
+- 任务合并。
+- 超时。
+- 取消。
+- 失败重试。
+- 过期任务清理。
 
-翻译失败时保留英文字幕。
+9.5 翻译结果验证
 
-十一、字幕数据模型
+返回结果必须检查：
 
-11.1 SubtitleRecord
+1. sessionId。
+2. generation。
+3. subtitleId。
+4. subtitleVersion。
+5. 任务是否仍然有效。
 
-每条字幕记录至少包括：
+不匹配时拒绝更新字幕记录。
+
+9.6 翻译失败策略
+
+翻译失败时，将对应中文字幕状态标记为失败或待重试。
+
+英文字幕状态不变。
+
+不能因为中文翻译失败而删除英文文本。
+
+9.7 VoxNexus 接入
+
+VoxNexus 的成熟翻译能力应通过独立适配层接入。
+
+建议逻辑接口：
+
+VoxNexusTranslationAdapter
+              |
+              v
+      TranslationEngine
+              |
+              v
+       TranslationQueue
+
+适配层必须负责：
+
+- 模型初始化。
+- 输入文本转换。
+- 输出文本转换。
+- 推理任务取消。
+- 运行时错误处理。
+- 资源释放。
+
+不得让 LiveSub AI 依赖 VoxNexus 的 UI、Activity 或应用启动流程。
+
+必须验证 ARM32 原生库、JNI、推理运行时和模型兼容性。
+
+---
+
+十、字幕数据模型
+
+10.1 SubtitleRecord
+
+字幕记录是系统的主要数据来源。
+
+建议字段：
 
 SubtitleRecord
-    subtitleId
-    sessionId
-    generation
+ ├── subtitleId
+ ├── sessionId
+ ├── generation
+ ├── sourceId
+ ├── startTimeUs
+ ├── endTimeUs
+ ├── englishText
+ ├── chineseText
+ ├── englishStatus
+ ├── chineseStatus
+ ├── subtitleVersion
+ ├── createdAt
+ └── updatedAt
 
-    startTimeUs
-    endTimeUs
+10.2 英文状态
 
-    englishText
-    chineseText
+建议：
 
-    recognitionStatus
-    translationStatus
-
-    createdAt
-    updatedAt
-
-英文和中文文本必须独立管理。
-
-11.2 字幕状态
-
-英文识别状态：
-
-RECOGNIZING
+EMPTY
 PARTIAL
+STABLE
 FINAL
-FAILED
+ERROR
 
-中文翻译状态：
+10.3 中文状态
+
+建议：
 
 NOT_REQUESTED
-PENDING
+QUEUED
 TRANSLATING
 SUCCESS
 FAILED
-TIMEOUT
 CANCELLED
 
-中文翻译状态不得控制英文字幕有效性。
+英文和中文状态必须分别维护。
 
-11.3 字幕显示模式
+10.4 字幕版本
 
-统一定义：
+每次有效文本修订必须更新 subtitleVersion。
+
+翻译任务必须记录提交时的版本。
+
+旧版本翻译结果不得覆盖更新后的字幕。
+
+10.5 字幕更新
+
+相同字幕片段的临时结果和稳定结果应当通过统一字幕标识更新。
+
+不得每收到一次 ASR 修订就无条件创建一条新字幕。
+
+字幕合并和断句策略需要通过实际识别效果验证。
+
+---
+
+十一、字幕存储接口
+
+建议逻辑接口：
+
+interface SubtitleRepository {
+
+    void insert(SubtitleRecord record);
+
+    void update(SubtitleRecord record);
+
+    SubtitleRecord getById(String subtitleId);
+
+    List<SubtitleRecord> getBySession(
+        String sessionId
+    );
+
+    List<SubtitleRecord> getForTimeline(
+        String sessionId,
+        long startTimeUs,
+        long endTimeUs
+    );
+
+    void deleteExpired(long cutoffTime);
+}
+
+实际数据库接口应支持异步操作，避免数据库写入阻塞音频和识别线程。
+
+11.1 持久化原则
+
+需要持久化：
+
+- 已确认的英文字幕。
+- 已完成的中文翻译。
+- 必要的字幕状态。
+- 必要的会话关联信息。
+
+不需要把每一个原始音频帧永久写入数据库。
+
+临时 ASR 结果可以根据性能和恢复需求决定是否短暂保存。
+
+11.2 数据清理
+
+必须有：
+
+- 字幕保留策略。
+- 过期记录清理。
+- 临时数据清理。
+- 缓存容量限制。
+
+不得因为用户关闭字幕显示而清除字幕数据。
+
+数据库技术选型和具体保留周期待目标设备验证。
+
+---
+
+十二、字幕时间调度
+
+12.1 SubtitleScheduler
+
+建议接口：
+
+interface SubtitleScheduler {
+
+    void startSession(AudioSession session);
+
+    void schedule(SubtitleRecord record);
+
+    void update(SubtitleRecord record);
+
+    void remove(String subtitleId);
+
+    void pause();
+
+    void resume();
+
+    void seek(long mediaTimeUs);
+
+    void rebuild();
+
+    void stopSession();
+}
+
+12.2 调度数据
+
+调度队列至少需要：
+
+- subtitleId。
+- sessionId。
+- generation。
+- startTimeUs。
+- endTimeUs。
+- subtitleVersion。
+- displayState。
+
+调度队列不得成为字幕的唯一存储位置。
+
+12.3 时间基准
+
+系统必须区分：
+
+- 系统单调时间。
+- 音频采集时间。
+- 播放器媒体时间。
+- 字幕时间。
+
+不同时间基准必须有明确映射关系。
+
+不得简单地把系统当前时间当成视频播放时间。
+
+12.4 时钟失效
+
+时钟失效时：
+
+- 暂停或调整调度。
+- 保留字幕记录。
+- 记录时钟异常。
+- 等待时间基准恢复。
+- 重建显示队列。
+
+12.5 队列重建
+
+重建时根据：
+
+- 当前 sessionId。
+- 当前 generation。
+- 当前媒体时间。
+- 有效字幕记录。
+- 当前显示模式。
+
+重新计算需要显示的字幕任务。
+
+不得直接把历史全部字幕一次性显示出来。
+
+---
+
+十三、字幕显示接口
+
+13.1 SubtitleDisplayBackend
+
+建议接口：
+
+interface SubtitleDisplayBackend {
+
+    void initialize(DisplayConfig config);
+
+    void show(SubtitleDisplayData data);
+
+    void update(SubtitleDisplayData data);
+
+    void hide();
+
+    void setMode(SubtitleDisplayMode mode);
+
+    void setStyle(SubtitleStyle style);
+
+    void release();
+
+    DisplayState getState();
+}
+
+13.2 显示数据
+
+SubtitleDisplayData
+ ├── subtitleId
+ ├── sessionId
+ ├── generation
+ ├── englishText
+ ├── chineseText
+ ├── startTimeUs
+ ├── endTimeUs
+ └── displayMode
+
+显示层不得自行调用 ASR 或翻译引擎。
+
+13.3 显示模式
 
 ENGLISH_ONLY
 CHINESE_ONLY
 BILINGUAL
 OFF
 
-模式切换只改变显示行为，不得删除字幕记录。
+总开关关闭时，所有 AI 字幕必须隐藏。
 
-十二、字幕记录与调度队列
+13.4 显示后端
 
-必须使用两个独立的数据层。
+允许实现不同显示后端：
 
-12.1 SubtitleRepository
+- SystemOverlayBackend。
+- AccessibilityOverlayBackend。
+- CompatibilityOverlayBackend。
 
-负责保存字幕记录。
+它们只是统一接口的不同实现。
 
-提供：
+不允许建立多套字幕记录和调度系统。
 
-- insert。
-- update。
-- query。
-- delete。
-- queryBySession。
-- queryByTimeRange。
+13.5 显示异常
 
-具体存储实现可以采用 SQLite。
+显示异常时：
 
-12.2 SubtitleScheduler
-
-负责根据播放时间管理显示队列。
-
-提供：
-
-- enqueue。
-- dequeue。
-- rebuild。
-- clear。
-- seek。
-- pause。
-- resume。
-- synchronize。
-
-队列可以随时重建。
-
-队列清空不能删除 SubtitleRepository 中的记录。
-
-12.3 时钟恢复
-
-当播放时间基准不可用：
-
-1. 保留字幕记录。
-2. 保留有效英文文本。
-3. 保留已经完成的中文文本。
-4. 暂停或调整调度。
-5. 等待新的时间基准。
-6. 根据字幕记录重建队列。
-
-不得将音频时钟错误直接处理成字幕丢弃。
-
-十三、会话管理
-
-统一会话对象：
-
-PlaybackSession
-    sessionId
-    generation
-    sourceId
-    startTime
-    playbackState
-
-每次新播放会话必须创建新的会话标识。
-
-所有异步任务必须携带：
-
-- sessionId。
-- generation。
-
-任务返回时必须验证会话是否仍然有效。
-
-旧会话的识别或翻译结果不得污染新会话。
-
-播放跳转时更新时间基准和调度队列，但不能无理由清除全部字幕记录。
-
-十四、系统音频接入设计
-
-14.1 主路径
-
-系统音频接入是 LiveSub AI 的首选运行方式。
-
-目标是独立于播放器获取系统播放音频。
-
-14.2 实现要求
-
-必须检查：
-
-- Android 9 音频采集接口。
-- ROM 实际权限。
-- 系统音频策略。
-- 音频路由。
-- 系统服务部署条件。
-- Root 环境下可行的安全实现方式。
-
-必须区分 Root 权限和 Android signature 权限。
-
-不得将普通录音能力等同于系统混音采集能力。
-
-14.3 失败处理
-
-如果系统音频接入在目标 ROM 上不可行或不稳定：
-
-- 不修改字幕核心引擎。
-- 不修改翻译接口。
-- 不修改字幕记录模型。
-- 使用统一播放器音频输入接口作为替代路径。
-
-系统音频实现必须经过实际播放验证，不能仅凭接口存在就认定成功。
-
-十五、系统级字幕显示
-
-15.1 显示目标
-
-字幕显示必须独立于具体播放器。
-
-目标是在电视盒其他应用播放内容时，也能显示 LiveSub AI 生成的字幕。
-
-15.2 实现候选
-
-根据 Android 9 和目标 ROM 的实际权限选择：
-
-- 独立系统服务。
-- 合法授权的系统级窗口。
-- 符合系统条件的悬浮窗口。
-- 其他可行的系统显示机制。
-
-不能把普通 Activity 的显示能力误认为系统级覆盖能力。
-
-15.3 显示控制
-
-必须支持：
-
-- 仅英文。
-- 仅中文。
-- 中英双语。
-- 关闭全部字幕。
-
-显示模块与识别模块相互独立。
-
-十六、模型和内存管理
-
-目标设备只有 2GB RAM。
-
-必须采用资源管理策略：
-
-1. 模型按需加载。
-2. 避免重复加载同一个模型。
-3. 模型释放后及时释放相关资源。
-4. ASR 与翻译任务合理调度。
-5. 限制音频缓冲区。
-6. 限制翻译任务积压。
-7. 对异常任务设置超时和取消机制。
-8. 避免长时间播放产生内存泄漏。
-
-ASR 模型和翻译模型不能只根据参数量决定是否采用。
-
-必须实际测量：
-
-- 模型加载内存。
-- 推理峰值内存。
-- CPU 占用。
-- 单句处理耗时。
-- 连续运行稳定性。
-
-十七、配置与持久化
-
-配置和字幕记录分开管理。
-
-配置包括：
-
-- 字幕总开关。
-- 字幕显示模式。
-- 字体大小。
-- 字幕位置。
-- 字幕样式。
-- 识别引擎配置。
-- 翻译引擎配置。
-- 音频输入来源。
-- 性能相关设置。
-
-字幕数据包括：
-
-- 英文字幕记录。
-- 中文翻译记录。
-- 会话信息。
-- 必要的时间信息。
-
-缓存可以清理，但不能错误地把唯一字幕记录当作临时缓存删除。
-
-十八、异常隔离要求
-
-以下行为必须作为工程测试条件：
-
-异常| 必须保证
-翻译失败| 英文字幕正常
-翻译超时| 英文字幕正常
-翻译模型崩溃| 不影响字幕记录
-ASR 临时失败| 保留已有字幕
-音频输入中断| 保留已有字幕
-时钟不可用| 字幕可重新调度
-显示队列异常| 原始记录不丢失
-播放器断开| 正确结束或隔离会话
-新会话启动| 旧任务不能污染新会话
-显示服务异常| 不破坏识别和翻译数据
-
-十九、接口兼容与版本管理
-
-未来播放器可能来自不同开发者，不能假设所有播放器使用相同的内部实现。
-
-因此必须：
-
-- 对外协议具有版本号。
-- 音频数据格式明确。
-- 时间单位明确。
-- 会话规则明确。
-- 事件定义明确。
-- 兼容性检查明确。
-- 错误状态明确。
-
-新增字段时尽量保持向后兼容。
-
-破坏性修改必须升级协议版本，并保留必要的适配策略。
-
-播放器接口不得暴露 ASR 或翻译内部实现细节。
-
-二十、测试与验收
-
-正式工程必须建立以下测试类别。
-
-20.1 单元测试
-
-- 音频数据结构。
-- 会话代次。
-- 字幕数据模型。
-- 翻译状态。
-- 字幕模式。
-- 调度队列。
-- 时间转换。
-
-20.2 模块集成测试
-
-- 音频输入到 ASR。
-- ASR 到英文字幕记录。
-- 英文字幕到翻译模块。
-- 翻译结果回写。
-- 字幕记录到显示调度。
-- 显示调度到显示层。
-
-20.3 故障测试
-
-重点验证：
-
-- 翻译失败时英文字幕仍然存在。
-- 音频时钟中断后能够恢复调度。
-- 播放跳转不会出现旧字幕。
-- 旧异步任务不会污染新会话。
-- 显示关闭不会删除字幕数据。
-
-20.4 目标设备测试
-
-在 CM311-1SA 上验证：
-
-- APK 安装和运行。
-- ARM32 原生库加载。
-- 实际内存占用。
-- 音频输入。
-- 英文识别。
-- 中文翻译。
-- 系统字幕显示。
-- 长时间运行。
-- 遥控器操作。
-
-不能用电脑模拟成功代替目标电视盒的实测结果。
-
-二十一、实现与变更管理
-
-所有代码实现必须遵守：
-
-1. 先实现公共数据模型和稳定接口。
-2. 再实现各模块内部功能。
-3. 每个模块通过统一接口通信。
-4. 不允许为某个播放器复制字幕引擎。
-5. 不允许为短期演示删除未来扩展能力。
-6. 不允许将未经验证的功能标记为完成。
-7. 不允许让翻译模块影响英文字幕。
-8. 不允许让显示队列成为唯一字幕存储。
-9. 不允许让音频时钟决定字幕数据是否存在。
-10. 不允许把 VoxNexus 与 LiveSub AI 合并成一个项目。
-
-如果后续确实需要调整接口或架构：
-
-- 先说明调整原因。
-- 分析对现有模块的影响。
-- 检查是否违反 ARCHITECTURE.md。
-- 更新相关技术文档。
-- 再实施代码修改。
-
-二十二、最终技术目标
-
-LiveSub AI 最终应当具备：
-
-- 独立系统音频输入能力。
-- 统一播放器音频输入协议。
-- 可替换英文语音识别引擎。
-- 可替换中文翻译引擎。
-- 独立英文字幕记录。
-- 独立中文翻译记录。
-- 独立字幕时间调度。
-- 独立系统字幕显示。
-- 完整会话管理。
-- 适合 Android 9 ARM32 电视盒的资源管理。
-- 面向未来播放器的兼容能力。
-
-最终原则：核心系统只建设一套。系统音频和播放器音频只是不同输入来源。未来接入 TVBox、蜂蜜影视等播放器时，只增加必要适配，不重写字幕核心系统。
+- 隐藏或释放异常窗口。
+- 保留字幕记录。
+- 保留识别状态。
+- 恢复后重建有效显示内容。
 
 ---
 
-本文档为 LiveSub AI 正式技术设计规范。所有工程代码和接口实现必须与 ARCHITECTURE.md 保持一致。
+十四、线程模型
+
+线程设计必须保障实时音频链路。
+
+不能让耗时任务占用音频处理线程。
+
+14.1 逻辑任务类别
+
+建议分为：
+
+任务类别| 主要工作
+Audio Input| 音频接入
+Audio Processing| 音频转换和分帧
+ASR| 英文语音识别
+Translation| 中文翻译
+Subtitle Storage| 字幕数据写入
+Scheduler| 时间调度
+Presentation| 字幕显示
+Monitoring| 状态监控
+
+14.2 线程原则
+
+- 音频输入线程不得执行模型推理。
+- 音频处理线程不得执行数据库重操作。
+- ASR 线程不得等待中文翻译。
+- 翻译线程不得阻塞 ASR。
+- 显示线程不得执行耗时推理。
+- 监控线程不得影响实时音频处理。
+
+14.3 线程数量
+
+线程数量不能提前随意固定。
+
+必须通过目标设备测试确定。
+
+尤其需要验证：
+
+- ASR 与翻译并行时的 CPU 占用。
+- 原生推理线程数量。
+- 音频处理延迟。
+- 内存峰值。
+- 播放卡顿情况。
+
+14.4 线程异常
+
+线程异常必须被统一监控。
+
+单个翻译任务异常不得导致整个字幕系统退出。
+
+---
+
+十五、队列设计
+
+系统所有持续增长的队列必须有容量限制。
+
+15.1 音频队列
+
+保存待处理音频帧。
+
+要求：
+
+- 有界。
+- 支持丢帧统计。
+- 支持会话隔离。
+- 支持异常清理。
+
+15.2 ASR 结果队列
+
+管理识别结果和字幕修订。
+
+要求：
+
+- 临时结果合并。
+- 稳定结果优先保存。
+- 防止重复字幕。
+- 防止旧结果污染新会话。
+
+15.3 翻译队列
+
+要求：
+
+- 有界。
+- 独立于 ASR。
+- 任务去重。
+- 超时取消。
+- 必要重试。
+- 优先处理仍然有效的字幕。
+
+15.4 显示调度队列
+
+要求：
+
+- 可清空。
+- 可重建。
+- 只保存必要调度信息。
+- 不承担字幕永久存储职责。
+
+15.5 队列拥塞处理
+
+发生拥塞时，优先保护：
+
+1. 音频输入。
+2. 英文识别。
+3. 英文字幕记录。
+4. 英文字幕显示。
+5. 中文翻译。
+
+不得通过删除有效英文字幕来缓解翻译积压。
+
+---
+
+十六、统一事件机制
+
+模块之间应使用明确事件或接口通知状态变化。
+
+建议事件：
+
+AUDIO_INPUT_STARTED
+AUDIO_INPUT_STOPPED
+AUDIO_FRAME_RECEIVED
+AUDIO_INPUT_ERROR
+
+SESSION_STARTED
+SESSION_PAUSED
+SESSION_RESUMED
+SESSION_SEEKED
+SESSION_ENDED
+
+ASR_PARTIAL_RESULT
+ASR_STABLE_RESULT
+ASR_FINAL_RESULT
+ASR_ERROR
+
+TRANSLATION_QUEUED
+TRANSLATION_STARTED
+TRANSLATION_SUCCEEDED
+TRANSLATION_FAILED
+TRANSLATION_CANCELLED
+
+SUBTITLE_CREATED
+SUBTITLE_UPDATED
+SUBTITLE_SCHEDULED
+
+CLOCK_INVALID
+CLOCK_RECOVERED
+
+DISPLAY_STARTED
+DISPLAY_UPDATED
+DISPLAY_HIDDEN
+DISPLAY_ERROR
+
+SERVICE_STARTED
+SERVICE_STOPPED
+SERVICE_CRASHED
+SERVICE_RECOVERED
+
+所有会话相关事件必须携带适用的 sessionId 和 generation。
+
+字幕相关事件还必须携带 subtitleId 和必要的版本信息。
+
+事件处理必须避免无限循环和重复提交。
+
+---
+
+十七、服务生命周期设计
+
+17.1 系统启动
+
+系统启动完成后：
+
+1. 初始化 LiveSub AI 管理服务。
+2. 检查配置。
+3. 检查存储。
+4. 检查系统音频接入能力。
+5. 检查核心引擎。
+6. 检查模型和运行时状态。
+7. 初始化字幕显示服务。
+8. 进入待命状态。
+
+17.2 播放开始
+
+检测到有效音频输入后：
+
+1. 建立会话。
+2. 初始化音频缓冲。
+3. 启动音频处理。
+4. 启动英文识别。
+5. 启动字幕记录流程。
+6. 按需启动中文翻译。
+7. 启动字幕调度和显示。
+
+17.3 播放结束
+
+1. 停止当前音频输入。
+2. 结束识别任务。
+3. 处理已完成的字幕。
+4. 取消无效翻译任务。
+5. 清理当前显示队列。
+6. 隐藏字幕。
+7. 释放不再需要的资源。
+8. 返回待命状态。
+
+17.4 服务重启
+
+服务重启必须重新确认：
+
+- 当前播放来源。
+- 当前播放状态。
+- 当前会话有效性。
+- 当前音频时间基准。
+- 当前模型状态。
+
+不能仅凭数据库中存在旧 sessionId 就认定会话仍然有效。
+
+---
+
+十八、故障隔离和恢复机制
+
+18.1 音频接入故障
+
+处理：
+
+- 标记输入异常。
+- 记录错误原因。
+- 保留已保存字幕。
+- 尝试恢复音频来源。
+- 重新建立有效输入状态。
+
+18.2 ASR 故障
+
+处理：
+
+- 停止无效推理任务。
+- 检查音频输入和模型状态。
+- 保留已经生成的字幕。
+- 恢复识别任务。
+
+18.3 翻译故障
+
+处理：
+
+- 结束失败任务。
+- 标记翻译状态。
+- 保留英文字幕。
+- 按策略重试。
+- 不影响英文识别和显示。
+
+18.4 调度故障
+
+处理：
+
+- 清理异常调度队列。
+- 保留字幕记录。
+- 重新获取有效时间基准。
+- 重建显示队列。
+
+18.5 显示故障
+
+处理：
+
+- 释放异常窗口。
+- 重新初始化显示后端。
+- 根据有效字幕记录恢复显示。
+
+18.6 核心进程故障
+
+处理：
+
+1. 记录崩溃信息。
+2. 重新初始化核心引擎。
+3. 检查持久化字幕。
+4. 清理无效临时任务。
+5. 检查音频来源。
+6. 创建或恢复有效会话。
+7. 重建必要的调度和显示状态。
+
+故障恢复不能依赖所有内存状态都仍然存在。
+
+---
+
+十九、VoxNexus 翻译能力集成设计
+
+LiveSub AI 与 VoxNexus-TV-Translator 保持独立项目。
+
+建议建立独立适配层。
+
+技术评估顺序：
+
+1. 检查 VoxNexus 翻译核心与应用界面的依赖关系。
+2. 确认模型运行时和 JNI 依赖。
+3. 检查 ARM32 兼容性。
+4. 检查 Android 9 兼容性。
+5. 检查模型内存峰值。
+6. 检查推理调用方式。
+7. 确认是否可以作为独立库或 JNI 模块复用。
+8. 确认许可证和分发要求。
+9. 在 LiveSub AI 中通过 TranslationEngine 适配。
+
+如果不能直接复用应用内部代码，应优先抽取可复用的翻译核心。
+
+不能为了集成翻译而破坏 VoxNexus 已经稳定的独立项目。
+
+不得把 VoxNexus 应用启动作为 LiveSub AI 的运行前提。
+
+---
+
+二十、资源管理
+
+20.1 统一资源管理器
+
+建议建立统一 ResourceManager。
+
+负责监控和协调：
+
+- CPU。
+- 内存。
+- 模型加载。
+- 模型释放。
+- 音频缓冲。
+- ASR 任务。
+- 翻译任务。
+- 显示资源。
+- 系统温度。
+
+20.2 资源优先级
+
+最高优先级：
+
+音频接入与处理。
+
+第二优先级：
+
+英文识别和英文字幕记录。
+
+第三优先级：
+
+英文字幕显示。
+
+第四优先级：
+
+中文翻译。
+
+第五优先级：
+
+非必要缓存和辅助任务。
+
+20.3 模型管理
+
+模型加载必须具备：
+
+- 加载状态。
+- 加载失败处理。
+- 内存检查。
+- 运行状态检查。
+- 释放机制。
+- 重新加载机制。
+
+模型大小不能代替实际内存测量。
+
+20.4 内存预算
+
+不能在未实测的情况下承诺 ASR 和翻译模型可以同时常驻。
+
+必须分别测量：
+
+- ASR 单独运行内存。
+- 翻译单独运行内存。
+- 两者并行内存。
+- 音频缓冲占用。
+- 显示和系统服务占用。
+- 长时间运行后的内存变化。
+
+根据实测结果决定模型加载和并行策略。
+
+20.5 资源不足策略
+
+资源不足时：
+
+1. 优先保证音频输入。
+2. 优先保证英文识别。
+3. 保证英文字幕记录。
+4. 保证英文字幕显示。
+5. 降低或暂停中文翻译负载。
+6. 释放非必要缓存。
+
+任何资源管理策略都不能以删除有效英文字幕作为正常处理方式。
+
+---
+
+二十一、配置管理
+
+配置应当集中管理。
+
+建议配置项目：
+
+LiveSubConfig
+ ├── subtitleEnabled
+ ├── displayMode
+ ├── englishEnabled
+ ├── chineseEnabled
+ ├── fontSize
+ ├── subtitlePosition
+ ├── backgroundOpacity
+ ├── audioSourceMode
+ ├── speechModelConfig
+ ├── translationModelConfig
+ └── resourcePolicy
+
+默认显示模式建议：
+
+BILINGUAL
+
+字幕总开关默认开启。
+
+用户可以在设置界面调整。
+
+配置修改不能造成正在运行的会话状态异常。
+
+模型配置改变时，应通过受控流程重新加载模型。
+
+---
+
+二十二、日志与诊断
+
+所有关键模块必须输出结构化诊断信息。
+
+建议记录：
+
+- 时间。
+- 模块。
+- 事件类型。
+- sessionId。
+- generation。
+- subtitleId（适用时）。
+- 错误码。
+- 处理耗时。
+- 当前状态。
+
+关键监控指标：
+
+audio_input_rate
+audio_frame_dropped
+audio_buffer_usage
+audio_processing_latency
+
+asr_processing_latency
+asr_result_count
+asr_error_count
+
+translation_queue_size
+translation_latency
+translation_error_count
+
+subtitle_record_count
+scheduler_queue_size
+scheduler_rebuild_count
+
+display_error_count
+service_restart_count
+
+cpu_usage
+memory_usage
+temperature
+
+日志必须有大小限制和清理策略。
+
+默认不应无限记录原始音频或完整私人字幕内容。
+
+---
+
+二十三、测试策略
+
+测试必须分层进行。
+
+23.1 接口测试
+
+验证：
+
+- AudioInput。
+- SpeechEngine。
+- TranslationEngine。
+- SubtitleRepository。
+- SubtitleScheduler。
+- SubtitleDisplayBackend。
+
+23.2 数据和状态测试
+
+验证：
+
+- 会话标识。
+- 代次隔离。
+- 字幕版本。
+- 翻译状态。
+- 调度队列重建。
+- 旧异步回调拒绝。
+
+23.3 故障测试
+
+必须模拟：
+
+- 音频输入中断。
+- ASR 失败。
+- 翻译失败。
+- 翻译超时。
+- 翻译取消。
+- 显示服务崩溃。
+- 核心服务重启。
+- 时钟失效。
+- 播放跳转。
+- 会话切换。
+
+特别验收：
+
+中文翻译发生任何故障时，已经生成的英文字幕必须继续正常保留和显示。
+
+23.4 设备测试
+
+必须在 CM311-1SA / S905L3A-B、Android 9、ARM32、2GB RAM 目标设备上验证。
+
+测试：
+
+- 模型加载。
+- 音频输入。
+- 识别延迟。
+- 翻译延迟。
+- 内存峰值。
+- CPU 占用。
+- 温度。
+- 视频播放流畅度。
+- 字幕覆盖。
+- 长时间运行。
+- 服务恢复。
+
+---
+
+二十四、待验证技术清单
+
+以下内容尚不能标记为已实现或已验证：
+
+项目| 当前状态
+系统级音频采集| 待验证
+系统音频特权部署| 待验证
+系统启动和后台服务机制| 待验证
+共享内存环形缓冲区| 设计已确定，具体实现待验证
+Binder/AIDL 控制协议| 设计方向已确定，具体实现待验证
+播放器通用音频接入| 接口设计待实现
+ASR 最终模型| 待选型和设备测试
+ASR ARM32 推理能力| 待验证
+VoxNexus 翻译核心集成| 待验证
+ASR 与翻译并行运行| 待验证
+字幕数据库| 待选型和测试
+系统字幕窗口| 待验证
+全屏视频覆盖| 待验证
+最终线程数量| 待测试
+最终内存预算| 待测试
+长时间稳定性| 待测试
+
+技术状态必须准确标记：
+
+- 已实现。
+- 已验证。
+- 部分验证。
+- 待验证。
+- 计划实现。
+
+不能把设计完成误写为代码实现完成。
+
+---
+
+二十五、技术设计变更管理
+
+技术实现发生变化时，必须检查：
+
+1. 是否改变核心架构原则。
+2. 是否影响其他模块接口。
+3. 是否影响 Android 9。
+4. 是否影响 ARM32。
+5. 是否影响 2GB RAM 资源预算。
+6. 是否影响英文字幕优先机制。
+7. 是否影响翻译故障隔离。
+8. 是否影响字幕记录和调度分离。
+9. 是否影响播放器兼容接口。
+10. 是否需要数据迁移。
+
+如果改变核心架构原则，必须先更新 ARCHITECTURE_DECISIONS.md。
+
+如果只改变模块内部实现，也必须保证公开接口和整体行为保持一致。
+
+所有重要变更必须保留变更原因和测试结果。
+
+---
+
+二十六、最终技术验收标准
+
+LiveSub AI 必须最终达到以下标准：
+
+1. 系统音频能够独立接入。
+2. 兼容播放器能够直接供音。
+3. 两种输入共用同一字幕引擎。
+4. 英文语音能够实时识别。
+5. 英文字幕能够独立保存和显示。
+6. 中文翻译能够异步执行。
+7. 翻译失败不影响英文字幕。
+8. 字幕记录不依赖显示调度队列。
+9. 音频时钟异常不导致字幕记录丢失。
+10. 旧会话任务不能污染新会话。
+11. 字幕显示独立于播放器控件。
+12. 支持四种字幕显示模式。
+13. 服务异常后能够恢复。
+14. 在目标 ARM32 电视盒上能够稳定运行。
+15. 长时间播放时资源占用可控。
+
+最终原则：系统音频入口、播放器音频入口、识别、翻译、字幕数据、时间调度和显示必须从一开始形成完整技术体系。实现顺序可以分阶段，但不能通过临时简化破坏最终架构。
+
+---
+
+本文件是 LiveSub AI 的正式技术设计规范。
+
+ARCHITECTURE.md 定义整体架构。
+
+ARCHITECTURE_DECISIONS.md 记录架构决策及其理由。
+
+TECHNICAL_DESIGN.md 定义具体技术接口和实现约束。
+
+三份文件共同构成 LiveSub AI 的正式技术基线。
