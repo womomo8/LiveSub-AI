@@ -147,6 +147,7 @@ SpeechResult 是语音识别引擎直接输出的原始识别结果。
 - stability
 - isFinal
 - captureArrivalTimeUs
+- asrSegmentStartTimeSeconds
 - tokens
 - tokenTimestampsSeconds
 - tokenTimestampOrigin
@@ -261,6 +262,11 @@ token 数据属于可选数据。缺失或无效不得导致有效英文识别�
 10. token 数组和时间戳数组必须采用防御性复制，不能允许外部修改内部数据。
 11. token 时间戳必须经过数量、数值和顺序校验。
 12. token 时间戳校验失败不得使有效英文文本失效。
+13. asrSegmentStartTimeSeconds 必须保留识别引擎提供的原始片段起点，单位为秒。
+14. asrSegmentStartTimeSeconds 不得小于 UNKNOWN_TIME_SECONDS，且必须为有限数值。
+15. UNKNOWN_TIME_SECONDS 表示起点不可用；不得将其当作有效的零秒起点。
+16. 不得把 asrSegmentStartTimeSeconds 解释为 elapsedRealtime、媒体播放时间或绝对字幕时间。
+17. 不得因为片段起点不可用而丢弃有效英文识别文本。
 
 这些约束是当前数据结构的有效性要求，不得由后续实现随意放宽。
 
@@ -410,6 +416,27 @@ Sherpa-onnx v1.12.40 的 token 时间戳起点语义，以及 endpoint reset 后
 
 原始 token 时间戳必须始终保留。任何未来的采样位置映射或绝对时间转换，都必须产生独立的映射结果，不得修改原始数据。
 
+### 8.1 ASR 识别片段起点
+
+asrSegmentStartTimeSeconds 是识别引擎提供的原始识别片段起点，单位为秒。
+
+对于当前 Sherpa-ONNX v1.12.40 English Streaming Zipformer 配置：
+
+- 该字段来自 OnlineRecognizerResult.startTime。
+- 表示当前识别片段在同一 ASR 音频流中的累计相对起点。
+- endpoint 重置后，新的识别片段起点继续依据同一音频流的累计特征帧位置计算。
+- 它不是当前 AudioCommand 的起点，也不是音频采集到达时间。
+
+tokenTimestampsSeconds 仍然表示当前识别片段内部的 token 相对时间。
+
+只有在确认两者属于同一 ASR 流、同一识别片段且时间语义有效时，才可以计算：
+
+ASR 流内 token 时间 =
+asrSegmentStartTimeSeconds + tokenTimestampsSeconds[i]
+
+计算结果仍属于 ASR 流内的相对时间，不得直接作为绝对字幕时间。
+
+其他 ASR 引擎如果无法提供具有明确语义的片段起点，必须使用 UNKNOWN_TIME_SECONDS。
 
 ## 九、识别结果与字幕记录的关联
 
