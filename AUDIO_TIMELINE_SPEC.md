@@ -619,17 +619,64 @@ INVALID| 时间信息不可使用
 
 11.3 PreprocessTimelineMapping
 
-- timelineSegmentId
-- inputSampleRate
-- outputSampleRate
-- inputStartSample
-- inputEndSample
-- outputStartSample
-- outputEndSample
-- decimationPhase
-- filterGroupDelaySamples
-- warmupState
-- mappingQuality
+PreprocessTimelineMapping 表示一批预处理输出样本与原始音频采样位置之间的映射关系。
+
+它必须能够独立关联所属会话、音频来源和连续时间段。
+
+字段：
+
+- sessionId：所属播放会话。
+- generation：所属会话代次。
+- sourceId：原始音频来源。
+- sequence：对应原始音频块序号。
+- timelineSegmentId：所属连续音频时间段。
+- captureArrivalTimeUs：原始音频块读取完成时的单调时钟时间。
+- inputSampleRate：原始输入采样率。
+- outputSampleRate：预处理输出采样率。
+- inputStartSample：本批原始输入采样起始位置。
+- inputEndSample：本批原始输入采样结束位置，不包含该位置。
+- outputStartSample：本批 ASR 输出采样起始位置。
+- outputEndSample：本批 ASR 输出采样结束位置，不包含该位置。
+- firstOutputSourceSampleIndex：首个输出样本对应的原始输入采样中心位置。
+- lastOutputSourceSampleIndex：最后一个输出样本对应的原始输入采样中心位置。
+- decimationPhase：本批输出使用的降采样相位；没有输出样本时必须明确标记不可用。
+- filterGroupDelaySamples：滤波器群延迟，单位为输入采样帧。
+- warmupSamplesSkipped：本批因滤波器预热而跳过的输入采样帧数量。
+- warmupState：滤波器预热状态。
+- discontinuity：本批是否处于音频不连续后的重新处理阶段。
+- mappingQuality：采样位置映射质量。
+
+字段约束：
+
+1. 所有身份字段必须与对应原始音频块一致。
+2. inputStartSample 和 inputEndSample 使用原始输入采样位置。
+3. outputStartSample 和 outputEndSample 使用 ASR 输出采样位置。
+4. 输入和输出采样位置不得混用。
+5. 输入、输出范围采用左闭右开的区间定义。
+6. firstOutputSourceSampleIndex 和 lastOutputSourceSampleIndex 表示滤波器补偿后的输入采样中心位置，不是输出采样位置。
+7. filterGroupDelaySamples 必须明确使用输入采样帧作为单位。
+8. warmupSamplesSkipped 必须记录实际跳过的输入采样帧数量。
+9. 音频不连续后必须重新建立映射，不得跨越缺口继续使用旧映射。
+10. 没有有效输出样本时，不得伪造首尾输出映射位置。
+11. mappingQuality 只描述采样映射的可靠程度，不代表绝对时间锚点已经验证。
+
+时间关系：
+
+PreprocessTimelineMapping 负责建立：
+
+原始输入采样位置
+        ↓
+预处理输出采样位置
+
+AudioTimelineAnchor 负责建立：
+
+原始输入采样位置
+        ↓
+elapsedRealtime 单调时钟
+
+两者结合后，时间轴处理层才能计算经过质量标记的绝对时间。
+
+预处理映射本身不得把采样位置直接解释为媒体播放时间。
 
 
 11.4 SpeechTimelineResult
