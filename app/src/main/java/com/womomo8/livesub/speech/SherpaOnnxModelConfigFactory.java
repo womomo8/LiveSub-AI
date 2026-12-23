@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.speech;
 
 import com.k2fsa.sherpa.onnx.FeatureConfig;
@@ -20,7 +19,8 @@ public final class SherpaOnnxModelConfigFactory {
     public static OnlineRecognizerConfig create(
             File modelDirectory) throws Exception {
 
-        if (modelDirectory == null || !modelDirectory.isDirectory()) {
+        if (modelDirectory == null
+                || !modelDirectory.isDirectory()) {
             throw new IllegalArgumentException(
                     "Model directory does not exist");
         }
@@ -47,37 +47,35 @@ public final class SherpaOnnxModelConfigFactory {
         requireFile(tokens);
 
         OnlineTransducerModelConfig transducer =
-                new OnlineTransducerModelConfig();
-
-        transducer.setEncoder(encoder.getCanonicalPath());
-        transducer.setDecoder(decoder.getCanonicalPath());
-        transducer.setJoiner(joiner.getCanonicalPath());
+                OnlineTransducerModelConfig.builder()
+                        .setEncoder(encoder.getCanonicalPath())
+                        .setDecoder(decoder.getCanonicalPath())
+                        .setJoiner(joiner.getCanonicalPath())
+                        .build();
 
         OnlineModelConfig model =
-                new OnlineModelConfig();
+                OnlineModelConfig.builder()
+                        .setTransducer(transducer)
+                        .setTokens(tokens.getCanonicalPath())
+                        .setModelType("zipformer")
+                        .setProvider("cpu")
+                        .setNumThreads(1)
+                        .setDebug(false)
+                        .build();
 
-        model.setTransducer(transducer);
-        model.setTokens(tokens.getCanonicalPath());
-        model.setModelType("zipformer");
-        model.setProvider("cpu");
+        FeatureConfig feature =
+                FeatureConfig.builder()
+                        .setSampleRate(16000)
+                        .setFeatureDim(80)
+                        .setDither(0.0f)
+                        .build();
 
-        // Conservative setting for the 2GB ARM32 TV box.
-        model.setNumThreads(1);
-
-        FeatureConfig feature = new FeatureConfig();
-        feature.setSampleRate(16000);
-        feature.setFeatureDim(80);
-        feature.setDither(0.0f);
-
-        OnlineRecognizerConfig config =
-                new OnlineRecognizerConfig();
-
-        config.setFeatConfig(feature);
-        config.setModelConfig(model);
-        config.setEnableEndpoint(true);
-        config.setDecodingMethod("greedy_search");
-
-        return config;
+        return OnlineRecognizerConfig.builder()
+                .setFeatureConfig(feature)
+                .setOnlineModelConfig(model)
+                .setEnableEndpoint(true)
+                .setDecodingMethod("greedy_search")
+                .build();
     }
 
     private static void requireFile(File file) throws Exception {
