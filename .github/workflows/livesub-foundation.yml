@@ -1,13 +1,7 @@
-name: LiveSub AI Foundation Build
+
+name: LiveSub AI Manual Build
 
 on:
-  push:
-    paths:
-      - 'app/**'
-      - 'build.gradle'
-      - 'settings.gradle'
-      - 'gradle.properties'
-      - '.github/workflows/livesub-foundation.yml'
   workflow_dispatch:
 
 jobs:
@@ -45,6 +39,6 @@ jobs:
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: LiveSub-AI-foundation-debug-apk
+          name: LiveSub-AI-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
