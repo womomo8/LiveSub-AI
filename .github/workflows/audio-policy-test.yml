@@ -26,9 +26,6 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      # GitHub-hosted Ubuntu runners already include Android command-line tools.
-      # Do not use android-actions/setup-android here: its default setup tries
-      # to install the obsolete SDK package named "tools", which now fails.
       - name: Locate Android SDK manager
         shell: bash
         run: |
@@ -45,7 +42,14 @@ jobs:
 
       - name: Accept Android SDK licenses
         shell: bash
-        run: yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+        run: |
+          # sdkmanager exits after consuming the licenses; `yes` may then
+          # receive SIGPIPE. Do not let that harmless producer exit fail the job.
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          SDKMANAGER_STATUS=${PIPESTATUS[1]}
+          set -o pipefail
+          exit "$SDKMANAGER_STATUS"
 
       - name: Install Android 9 SDK platform and build tools
         run: >-
