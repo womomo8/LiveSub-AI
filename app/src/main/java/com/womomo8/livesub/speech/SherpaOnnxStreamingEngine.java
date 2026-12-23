@@ -163,6 +163,21 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     }
 
     @Override
+    public void signalDiscontinuity() {
+        synchronized (stateLock) {
+            if (closed
+                    || !acceptingAudio
+                    || acceptedSessionId == null) {
+                return;
+            }
+
+            commands.add(new DiscontinuityCommand(
+                    acceptedSessionId,
+                    acceptedGeneration));
+        }
+    }
+
+    @Override
     public boolean acceptAudio(
             float[] samples,
             long timestampUs) {
@@ -264,6 +279,9 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                         handleStart((StartCommand) command);
                     } else if (command instanceof AudioCommand) {
                         handleAudio((AudioCommand) command);
+                    } else if (command instanceof DiscontinuityCommand) {
+                        handleDiscontinuity(
+                                (DiscontinuityCommand) command);
                     } else if (command instanceof FinishCommand) {
                         handleFinish((FinishCommand) command);
                     }
@@ -321,7 +339,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
 
         try {
-            // v1.12.40 Java API requires the hotwords argument.
             OnlineStream newStream = recognizer.createStream("");
 
             if (newStream == null) {
@@ -373,6 +390,74 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             reportError(
                     command.sessionId,
                     command.generation,
+                    error);
+        }
+    }
+
+    /**
+     * Finish the current recognition stream and start a fresh one.
+     *
+     * This is an internal segment boundary. It does not end the
+     * playback session and preserves the same session identity.
+     */
+    private void handleDiscontinuity(
+            DiscontinuityCommand command) {
+
+        if (stream == null
+                || !sameSession(
+                        command.sessionId,
+                        command.generation)) {
+            return;
+        }
+
+        String sessionId = workerSessionId;
+        long generation = workerGeneration;
+
+        // Finalize as much of the old segment as possible.
+        try {
+            stream.inputFinished();
+            decodeAvailable();
+            emitFinalResult();
+
+        } catch (Throwable error) {
+            reportError(sessionId, generation, error);
+
+        } finally {
+            releaseStream();
+        }
+
+        // Create a new stream for audio after the gap.
+        if (recognizer == null) {
+            reportError(
+                    sessionId,
+                    generation,
+                    new IllegalStateException(
+                            "Recognizer is unavailable after discontinuity"));
+            return;
+        }
+
+        try {
+            OnlineStream newStream = recognizer.createStream("");
+
+            if (newStream == null) {
+                throw new IllegalStateException(
+                        "Failed to create stream after discontinuity");
+            }
+
+            stream = newStream;
+
+            // Preserve the playback session identity.
+            workerSessionId = sessionId;
+            workerGeneration = generation;
+            latestTimestampUs = 0L;
+            lastPartialText = "";
+
+        } catch (Throwable error) {
+            releaseStream();
+
+            reportError(
+                    sessionId,
+                    generation,
                     error);
         }
     }
@@ -509,6 +594,11 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             AudioCommand c = (AudioCommand) command;
             reportError(c.sessionId, c.generation, error);
 
+        } else if (command instanceof DiscontinuityCommand) {
+            DiscontinuityCommand c =
+                    (DiscontinuityCommand) command;
+            reportError(c.sessionId, c.generation, error);
+
         } else if (command instanceof FinishCommand) {
             FinishCommand c = (FinishCommand) command;
             reportError(c.sessionId, c.generation, error);
@@ -600,6 +690,19 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             this.generation = generation;
             this.timestampUs = timestampUs;
             this.samples = samples;
+        }
+    }
+
+    private static final class DiscontinuityCommand extends Command {
+        final String sessionId;
+        final long generation;
+
+        DiscontinuityCommand(
+                String sessionId,
+                long generation) {
+
+            this.sessionId = sessionId;
+            this.generation = generation;
         }
     }
 
