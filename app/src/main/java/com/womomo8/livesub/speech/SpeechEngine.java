@@ -43,6 +43,24 @@ public interface SpeechEngine {
             long generation);
 
     /**
+     * Notify the engine that the audio timeline has a discontinuity.
+     *
+     * The current recognition segment must be finalized as far as
+     * possible, and subsequent audio must use a fresh recognition
+     * stream.
+     *
+     * This does not end the playback session and must preserve
+     * sessionId and generation.
+     *
+     * Implementations should serialize this boundary with audio
+     * submission so that audio before and after the gap cannot
+     * enter the same recognition stream.
+     */
+    default void signalDiscontinuity() {
+        // Optional for engines that do not support streaming segments.
+    }
+
+    /**
      * Submit 16kHz mono float samples.
      *
      * timestampUs is the capture-arrival timestamp.
