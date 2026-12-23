@@ -12,12 +12,6 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * Streaming English ASR engine based on sherpa-onnx v1.12.40.
- *
- * All native recognizer and stream operations are owned by one worker.
- * Input audio: 16kHz mono normalized float samples.
- */
 public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
     private static final int MAX_PENDING_AUDIO_BLOCKS = 64;
@@ -30,7 +24,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             new Semaphore(MAX_PENDING_AUDIO_BLOCKS);
 
     private final Object stateLock = new Object();
-
     private final Thread worker;
 
     private volatile Listener listener;
@@ -42,7 +35,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private long acceptedGeneration;
     private boolean acceptingAudio;
 
-    // Native objects are accessed only by the worker thread.
+    // Native objects belong exclusively to the worker.
     private OnlineRecognizer recognizer;
     private OnlineStream stream;
 
@@ -55,7 +48,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         worker = new Thread(
                 this::runWorker,
                 "LiveSub-Sherpa-ASR");
-
         worker.setDaemon(true);
         worker.start();
     }
@@ -65,10 +57,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         this.listener = listener;
     }
 
-    /**
-     * Initialization is synchronous to the caller.
-     * Native recognizer construction happens on the worker.
-     */
     @Override
     public void initialize(File modelDirectory) throws Exception {
         if (modelDirectory == null) {
@@ -100,8 +88,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
         boolean interrupted = false;
 
-        // Do not abandon a queued initialization while the worker
-        // may still be constructing native resources.
         while (true) {
             try {
                 completed.await();
@@ -203,7 +189,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     return false;
                 }
 
-                // The caller may reuse its input buffer.
                 float[] copy = samples.clone();
 
                 commands.add(new AudioCommand(
@@ -248,7 +233,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             acceptingAudio = false;
             acceptedSessionId = null;
 
-            // FIFO ensures already accepted audio is handled first.
             commands.add(new CloseCommand());
         }
 
@@ -278,10 +262,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 try {
                     if (command instanceof StartCommand) {
                         handleStart((StartCommand) command);
-
                     } else if (command instanceof AudioCommand) {
                         handleAudio((AudioCommand) command);
-
                     } else if (command instanceof FinishCommand) {
                         handleFinish((FinishCommand) command);
                     }
@@ -321,7 +303,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         } catch (Throwable error) {
             releaseRecognizer();
             command.failure.set(error);
-
         } finally {
             command.completed.countDown();
         }
@@ -340,7 +321,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
 
         try {
-            OnlineStream newStream = recognizer.createStream();
+            // v1.12.40 Java API requires the hotwords argument.
+            OnlineStream newStream = recognizer.createStream("");
 
             if (newStream == null) {
                 throw new IllegalStateException(
@@ -383,7 +365,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             if (recognizer.isEndpoint(stream)) {
                 emitFinalResult();
-
                 recognizer.reset(stream);
                 lastPartialText = "";
             }
@@ -396,9 +377,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
-    /**
-     * Decode all currently ready encoder input.
-     */
     private void decodeAvailable() {
         while (recognizer.isReady(stream)) {
             recognizer.decode(stream);
@@ -406,7 +384,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             OnlineRecognizerResult result =
                     recognizer.getResult(stream);
 
-            String text = normalizeText(result.text);
+            String text = normalizeText(result.getText());
 
             if (text.length() > 0
                     && !text.equals(lastPartialText)) {
@@ -427,13 +405,12 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         OnlineRecognizerResult result =
                 recognizer.getResult(stream);
 
-        String text = normalizeText(result.text);
+        String text = normalizeText(result.getText());
 
         if (text.length() == 0) {
             return;
         }
 
-        // Final is emitted even if its text equals the last partial.
         emitResult(
                 workerSessionId,
                 workerGeneration,
@@ -452,11 +429,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
         try {
             stream.inputFinished();
-
-            // Drain all input that the recognizer reports as ready
-            // after inputFinished().
             decodeAvailable();
-
             emitFinalResult();
 
         } catch (Throwable error) {
@@ -499,7 +472,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     text,
                     isFinal));
         } catch (Throwable ignored) {
-            // Listener failures must not terminate the ASR worker.
+            // Listener failure must not terminate the worker.
         }
     }
 
@@ -520,7 +493,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     generation,
                     error);
         } catch (Throwable ignored) {
-            // Error callback failures must not terminate the worker.
+            // Error callback failure must not terminate the worker.
         }
     }
 
@@ -563,7 +536,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             try {
                 oldStream.release();
             } catch (Throwable ignored) {
-                // Continue releasing the remaining resources.
+                // Continue cleanup.
             }
         }
     }
@@ -577,7 +550,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             try {
                 oldRecognizer.release();
             } catch (Throwable ignored) {
-                // Native cleanup must not crash the worker.
+                // Continue cleanup.
             }
         }
     }
