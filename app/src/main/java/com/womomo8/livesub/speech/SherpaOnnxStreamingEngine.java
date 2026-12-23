@@ -34,10 +34,9 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private boolean initializing;
     private String acceptedSessionId;
     private long acceptedGeneration;
+    private String acceptedTimelineSegmentId;
     private boolean acceptingAudio;
 
-    // Protected by stateLock. Coalesces consecutive pending
-    // discontinuities when no audio command exists between them.
     private DiscontinuityCommand pendingDiscontinuityCommand;
 
     // Native objects are accessed only by the worker thread.
@@ -46,14 +45,11 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
     private String workerSessionId;
     private long workerGeneration;
-
-    // Supplied by the upstream audio timeline manager.
     private String workerTimelineSegmentId;
 
     private long latestTimestampUs =
             SpeechResult.UNKNOWN_TIME_US;
 
-    // Identity and revision belong to the current ASR segment.
     private String currentSegmentId;
     private long currentRevision;
     private String lastPartialText = "";
@@ -150,26 +146,14 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
-    /**
-     * Compatibility entry point.
-     *
-     * The old interface does not provide timeline identity,
-     * so results from this entry point retain a null timeline ID.
-     */
     @Override
     public void startSession(
             String sessionId,
             long generation) {
 
-        startSessionInternal(
-                sessionId,
-                generation,
-                null);
+        startSessionInternal(sessionId, generation, null);
     }
 
-    /**
-     * Start a session with an upstream timeline identity.
-     */
     @Override
     public void startSession(
             String sessionId,
@@ -211,6 +195,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             acceptedSessionId = sessionId;
             acceptedGeneration = generation;
+            acceptedTimelineSegmentId = timelineSegmentId;
             acceptingAudio = true;
             pendingDiscontinuityCommand = null;
 
@@ -221,19 +206,11 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
-    /**
-     * Compatibility entry point.
-     *
-     * A legacy discontinuity keeps the current timeline identity.
-     */
     @Override
     public void signalDiscontinuity() {
         enqueueDiscontinuity(null);
     }
 
-    /**
-     * Start a new upstream timeline segment after a discontinuity.
-     */
     @Override
     public void signalDiscontinuity(
             String nextTimelineSegmentId) {
@@ -261,6 +238,9 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 if (nextTimelineSegmentId != null) {
                     pendingDiscontinuityCommand.nextTimelineSegmentId =
                             nextTimelineSegmentId;
+
+                    acceptedTimelineSegmentId =
+                            nextTimelineSegmentId;
                 }
                 return;
             }
@@ -272,10 +252,20 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                             nextTimelineSegmentId);
 
             pendingDiscontinuityCommand = command;
+
+            if (nextTimelineSegmentId != null) {
+                acceptedTimelineSegmentId =
+                        nextTimelineSegmentId;
+            }
+
             commands.add(command);
         }
     }
 
+    /**
+     * 兼容旧接口。
+     * 旧调用不提供采样映射，只传递音频和采集到达时间。
+     */
     @Override
     public boolean acceptAudio(
             float[] samples,
@@ -307,14 +297,14 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     return false;
                 }
 
-                float[] copy = samples.clone();
-
-                commands.add(new AudioCommand(
+                AudioCommand command = AudioCommand.createLegacy(
                         acceptedSessionId,
                         acceptedGeneration,
+                        acceptedTimelineSegmentId,
                         timestampUs,
-                        copy));
+                        samples.clone());
 
+                commands.add(command);
                 pendingDiscontinuityCommand = null;
 
                 queued = true;
@@ -325,6 +315,109 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 audioSlots.release();
             }
         }
+    }
+
+    /**
+     * 新接口：音频与采样映射作为同一个命令进入 FIFO。
+     */
+    @Override
+    public boolean acceptAudio(
+            Pcm16AudioPreprocessor.ProcessedAudio audio) {
+
+        if (!isValidProcessedAudio(audio)) {
+            return false;
+        }
+
+        if (closed || !initialized) {
+            return false;
+        }
+
+        if (!audioSlots.tryAcquire()) {
+            return false;
+        }
+
+        boolean queued = false;
+
+        try {
+            synchronized (stateLock) {
+                if (!acceptingAudio
+                        || closed
+                        || acceptedSessionId == null) {
+                    return false;
+                }
+
+                if (!acceptedSessionId.equals(audio.sessionId)
+                        || acceptedGeneration != audio.generation) {
+                    return false;
+                }
+
+                if (acceptedTimelineSegmentId == null
+                        || !acceptedTimelineSegmentId.equals(
+                                audio.timelineSegmentId)) {
+                    return false;
+                }
+
+                AudioCommand command =
+                        AudioCommand.createMapped(audio);
+
+                commands.add(command);
+                pendingDiscontinuityCommand = null;
+
+                queued = true;
+                return true;
+            }
+        } finally {
+            if (!queued) {
+                audioSlots.release();
+            }
+        }
+    }
+
+    private boolean isValidProcessedAudio(
+            Pcm16AudioPreprocessor.ProcessedAudio audio) {
+
+        if (audio == null
+                || audio.samples == null
+                || audio.samples.length == 0) {
+            return false;
+        }
+
+        if (audio.sessionId == null
+                || audio.sessionId.length() == 0
+                || audio.sourceId == null
+                || audio.sourceId.length() == 0
+                || audio.timelineSegmentId == null
+                || audio.timelineSegmentId.length() == 0) {
+            return false;
+        }
+
+        if (audio.generation < 0L
+                || audio.sequence < 0L
+                || audio.captureArrivalTimeUs
+                < SpeechResult.UNKNOWN_TIME_US) {
+            return false;
+        }
+
+        if (audio.inputSampleRate <= 0
+                || audio.outputSampleRate != SAMPLE_RATE) {
+            return false;
+        }
+
+        if (audio.inputStartSample < 0L
+                || audio.inputEndSample < audio.inputStartSample
+                || audio.outputStartSample < 0L
+                || audio.outputEndSample < audio.outputStartSample) {
+            return false;
+        }
+
+        if (audio.filterGroupDelaySamples < 0
+                || audio.warmupSamplesSkipped < 0
+                || audio.warmupState == null
+                || audio.mappingQuality == null) {
+            return false;
+        }
+
+        return true;
     }
 
     @Override
@@ -353,6 +446,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             closed = true;
             acceptingAudio = false;
             acceptedSessionId = null;
+            acceptedTimelineSegmentId = null;
             pendingDiscontinuityCommand = null;
 
             commands.add(new CloseCommand());
@@ -427,10 +521,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     SherpaOnnxModelConfigFactory.create(
                             command.modelDirectory);
 
-            // sherpa-onnx v1.12.40:
-            // OnlineRecognizer(OnlineRecognizerConfig config)
             recognizer = new OnlineRecognizer(config);
-
             initialized = true;
 
         } catch (Throwable error) {
@@ -455,7 +546,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
 
         try {
-            // sherpa-onnx v1.12.40 exposes createStream() without arguments.
             OnlineStream newStream = recognizer.createStream();
 
             if (newStream == null) {
@@ -490,7 +580,24 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             return;
         }
 
+        // Prevent audio from being processed under the wrong
+        // upstream timeline identity.
+        if (!sameTimelineSegment(
+                command.timelineSegmentId,
+                workerTimelineSegmentId)) {
+
+            reportError(
+                    command.sessionId,
+                    command.generation,
+                    new IllegalStateException(
+                            "Audio timeline segment does not match "
+                                    + "the active ASR segment"));
+            return;
+        }
+
         try {
+            // Mapping remains attached to this FIFO command.
+            // It is intentionally not converted into media time here.
             stream.acceptWaveform(
                     command.samples,
                     SAMPLE_RATE);
@@ -517,12 +624,17 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
-    /**
-     * Finish the old recognition segment and start a fresh stream.
-     *
-     * The old segment is finalized using its old timeline identity.
-     * The new timeline identity is applied only after finalization.
-     */
+    private boolean sameTimelineSegment(
+            String first,
+            String second) {
+
+        if (first == null) {
+            return second == null;
+        }
+
+        return first.equals(second);
+    }
+
     private void handleDiscontinuity(
             DiscontinuityCommand command) {
 
@@ -541,7 +653,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                         ? command.nextTimelineSegmentId
                         : workerTimelineSegmentId;
 
-        // Finalize as much of the old segment as possible.
         try {
             stream.inputFinished();
             decodeAvailable();
@@ -605,8 +716,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 lastPartialText = text;
                 currentRevision++;
 
-                emitResult(
-                        SpeechResult.Stability.PARTIAL);
+                emitResult(SpeechResult.Stability.PARTIAL);
             }
         }
     }
@@ -666,12 +776,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 && generation == workerGeneration;
     }
 
-    /**
-     * Create a new ASR recognition segment.
-     *
-     * timelineSegmentId is not changed here.
-     * It belongs to the upstream audio timeline.
-     */
     private void beginNewSegment() {
         currentSegmentId = UUID.randomUUID().toString();
         currentRevision = 0L;
@@ -836,22 +940,167 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
+    /**
+     * 一条命令保存一批音频及其对应的全部采样映射。
+     * 映射字段为标量，不额外持有 ProcessedAudio 或原始 PCM。
+     */
     private static final class AudioCommand extends Command {
+
         final String sessionId;
         final long generation;
+        final String sourceId;
+        final String timelineSegmentId;
+
+        final long sequence;
         final long timestampUs;
+
         final float[] samples;
 
-        AudioCommand(
+        final int inputSampleRate;
+        final int outputSampleRate;
+
+        final long inputStartSample;
+        final long inputEndSample;
+
+        final long outputStartSample;
+        final long outputEndSample;
+
+        final long firstOutputSourceSampleIndex;
+        final long lastOutputSourceSampleIndex;
+
+        final int decimationPhase;
+        final int filterGroupDelaySamples;
+        final int warmupSamplesSkipped;
+
+        final Pcm16AudioPreprocessor.WarmupState warmupState;
+        final Pcm16AudioPreprocessor.MappingQuality mappingQuality;
+
+        final boolean discontinuity;
+        final boolean hasSampleMapping;
+
+        final long captureArrivalTimeUs;
+
+        private AudioCommand(
                 String sessionId,
                 long generation,
+                String sourceId,
+                String timelineSegmentId,
+                long sequence,
                 long timestampUs,
-                float[] samples) {
+                float[] samples,
+                int inputSampleRate,
+                int outputSampleRate,
+                long inputStartSample,
+                long inputEndSample,
+                long outputStartSample,
+                long outputEndSample,
+                long firstOutputSourceSampleIndex,
+                long lastOutputSourceSampleIndex,
+                int decimationPhase,
+                int filterGroupDelaySamples,
+                int warmupSamplesSkipped,
+                Pcm16AudioPreprocessor.WarmupState warmupState,
+                Pcm16AudioPreprocessor.MappingQuality mappingQuality,
+                boolean discontinuity,
+                boolean hasSampleMapping,
+                long captureArrivalTimeUs) {
 
             this.sessionId = sessionId;
             this.generation = generation;
+            this.sourceId = sourceId;
+            this.timelineSegmentId = timelineSegmentId;
+
+            this.sequence = sequence;
             this.timestampUs = timestampUs;
             this.samples = samples;
+
+            this.inputSampleRate = inputSampleRate;
+            this.outputSampleRate = outputSampleRate;
+
+            this.inputStartSample = inputStartSample;
+            this.inputEndSample = inputEndSample;
+
+            this.outputStartSample = outputStartSample;
+            this.outputEndSample = outputEndSample;
+
+            this.firstOutputSourceSampleIndex =
+                    firstOutputSourceSampleIndex;
+
+            this.lastOutputSourceSampleIndex =
+                    lastOutputSourceSampleIndex;
+
+            this.decimationPhase = decimationPhase;
+            this.filterGroupDelaySamples = filterGroupDelaySamples;
+            this.warmupSamplesSkipped = warmupSamplesSkipped;
+
+            this.warmupState = warmupState;
+            this.mappingQuality = mappingQuality;
+
+            this.discontinuity = discontinuity;
+            this.hasSampleMapping = hasSampleMapping;
+            this.captureArrivalTimeUs = captureArrivalTimeUs;
+        }
+
+        static AudioCommand createLegacy(
+                String sessionId,
+                long generation,
+                String timelineSegmentId,
+                long timestampUs,
+                float[] samples) {
+
+            return new AudioCommand(
+                    sessionId,
+                    generation,
+                    null,
+                    timelineSegmentId,
+                    -1L,
+                    timestampUs,
+                    samples,
+                    0,
+                    SAMPLE_RATE,
+                    -1L,
+                    -1L,
+                    -1L,
+                    -1L,
+                    -1L,
+                    -1L,
+                    -1,
+                    -1,
+                    0,
+                    null,
+                    null,
+                    false,
+                    false,
+                    timestampUs);
+        }
+
+        static AudioCommand createMapped(
+                Pcm16AudioPreprocessor.ProcessedAudio audio) {
+
+            return new AudioCommand(
+                    audio.sessionId,
+                    audio.generation,
+                    audio.sourceId,
+                    audio.timelineSegmentId,
+                    audio.sequence,
+                    audio.captureArrivalTimeUs,
+                    audio.samples.clone(),
+                    audio.inputSampleRate,
+                    audio.outputSampleRate,
+                    audio.inputStartSample,
+                    audio.inputEndSample,
+                    audio.outputStartSample,
+                    audio.outputEndSample,
+                    audio.firstOutputSourceSampleIndex,
+                    audio.lastOutputSourceSampleIndex,
+                    audio.decimationPhase,
+                    audio.filterGroupDelaySamples,
+                    audio.warmupSamplesSkipped,
+                    audio.warmupState,
+                    audio.mappingQuality,
+                    audio.discontinuity,
+                    true,
+                    audio.captureArrivalTimeUs);
         }
     }
 
