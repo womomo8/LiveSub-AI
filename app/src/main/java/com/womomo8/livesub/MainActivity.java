@@ -1,0 +1,90 @@
+package com.womomo8.livesub;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import com.womomo8.livesub.service.LiveSubAudioService;
+
+public final class MainActivity extends Activity {
+    private static final int REQUEST_RECORD_AUDIO = 2810;
+    private TextView status;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(20), dp(20), dp(20), dp(20));
+
+        TextView title = new TextView(this);
+        title.setText("LiveSub AI");
+        title.setTextSize(25);
+        title.setGravity(Gravity.CENTER_VERTICAL);
+        root.addView(title);
+
+        TextView info = new TextView(this);
+        info.setText("正式字幕系统基础工程\nAndroid 9 / ARM32 / 2GB RAM\n当前阶段：系统音频输入服务骨架；尚未接入 ASR、翻译和字幕显示。\n");
+        info.setTextSize(15);
+        root.addView(info);
+
+        Button start = new Button(this);
+        start.setText("启动系统音频服务");
+        root.addView(start);
+        Button stop = new Button(this);
+        stop.setText("停止服务");
+        root.addView(stop);
+        status = new TextView(this);
+        status.setText("状态：待机");
+        status.setTextSize(15);
+        root.addView(status);
+        setContentView(root);
+
+        start.setOnClickListener(v -> requestAndStart());
+        stop.setOnClickListener(v -> {
+            Intent intent = new Intent(this, LiveSubAudioService.class);
+            intent.setAction(LiveSubAudioService.ACTION_STOP);
+            startService(intent);
+            status.setText("状态：已请求停止");
+        });
+    }
+
+    private void requestAndStart() {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQUEST_RECORD_AUDIO);
+            return;
+        }
+        startAudioService();
+    }
+
+    private void startAudioService() {
+        Intent intent = new Intent(this, LiveSubAudioService.class);
+        intent.setAction(LiveSubAudioService.ACTION_START);
+        if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent);
+        else startService(intent);
+        status.setText("状态：已请求启动；请先在其他应用播放媒体声音。");
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                                       int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQUEST_RECORD_AUDIO) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startAudioService();
+            } else {
+                status.setText("状态：未获得 RECORD_AUDIO 授权");
+            }
+        }
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+}
