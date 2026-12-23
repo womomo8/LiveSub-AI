@@ -919,6 +919,18 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         return text.trim().replaceAll("\\s+", " ");
     }
 
+    private void releaseStream() {
+        OnlineStream oldStream = stream;
+        stream = null;
+
+        workerSessionId = null;
+        workerGeneration = 0L;
+        workerTimelineSegmentId = null;
+
+        currentSegmentId = null;
+        currentRevision = 0L;
+        lastPartialText = "";
+
         latestTokens = new String[0];
         latestTokenTimestampsSeconds = new float[0];
         latestAsrSegmentStartTimeSeconds =
