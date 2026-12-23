@@ -126,10 +126,6 @@ public final class LiveSubAudioService extends Service {
         initializer.start();
     }
 
-    /**
-     * Model loading runs off the main thread.
-     * Audio capture starts only after the recognizer is ready.
-     */
     private void initializeAndStart(AudioSession session) {
         SherpaOnnxStreamingEngine engine =
                 new SherpaOnnxStreamingEngine();
@@ -248,28 +244,39 @@ public final class LiveSubAudioService extends Service {
                     "Unable to initialize or start ASR pipeline",
                     error);
 
-            inputStopped = true;
             stopRequested = true;
+            inputStopped = true;
+
+            SystemAudioPolicyInput activeInput = input;
+            if (activeInput != null) {
+                try {
+                    activeInput.stop();
+                } catch (Throwable stopError) {
+                    Log.e(TAG,
+                            "Unable to stop partially started audio input",
+                            stopError);
+                }
+            }
 
             updateNotification(
                     "启动失败：请检查模型文件和系统音频权限"
             );
 
-            closeEngine();
-
             Thread consumer = drainThread;
+
             if (consumer == null) {
+                // No consumer exists, so no queued audio needs draining.
+                closeEngine();
                 finishWithoutInput();
             }
+
+            // If the consumer exists, it owns the remaining shutdown:
+            // drain queued frames -> finishSession -> closeEngine.
         } finally {
             initializationThread = null;
         }
     }
 
-    /**
-     * Single consumer:
-     * AudioFrame -> 16kHz preprocessing -> SpeechEngine.
-     */
     private void drainFrames() {
         long lastLog = System.currentTimeMillis();
 
@@ -359,7 +366,6 @@ public final class LiveSubAudioService extends Service {
             } else {
                 rejectedBlocks++;
 
-                // Do not silently hide audio backpressure.
                 if (rejectedBlocks == 1
                         || rejectedBlocks % 20 == 0) {
                     Log.w(TAG,
