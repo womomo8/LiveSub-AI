@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.service;
 
 import android.app.Notification;
@@ -17,8 +18,16 @@ import com.womomo8.livesub.audio.BoundedAudioFrameQueue;
 import com.womomo8.livesub.audio.SystemAudioPolicyInput;
 import com.womomo8.livesub.core.AudioSession;
 import com.womomo8.livesub.core.SessionManager;
+import com.womomo8.livesub.speech.Pcm16AudioPreprocessor;
+import com.womomo8.livesub.speech.SherpaOnnxStreamingEngine;
+import com.womomo8.livesub.speech.SpeechEngine;
+import com.womomo8.livesub.speech.SpeechResult;
+
+import java.io.File;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class LiveSubAudioService extends Service {
+
     public static final String ACTION_START =
             "com.womomo8.livesub.action.START";
     public static final String ACTION_STOP =
@@ -28,6 +37,9 @@ public final class LiveSubAudioService extends Service {
     private static final String CHANNEL_ID = "livesub_audio";
     private static final int NOTIFICATION_ID = 2801;
 
+    private static final String MODEL_DIRECTORY =
+            "models/english-streaming-zipformer";
+
     private final BoundedAudioFrameQueue frames =
             new BoundedAudioFrameQueue(24);
 
@@ -35,16 +47,28 @@ public final class LiveSubAudioService extends Service {
     private final Handler main =
             new Handler(Looper.getMainLooper());
 
+    private final AtomicBoolean pipelineStarted =
+            new AtomicBoolean(false);
+
+    private final AtomicBoolean engineClosed =
+            new AtomicBoolean(false);
+
     private volatile boolean stopRequested;
     private volatile boolean inputStopped = true;
 
     private volatile SystemAudioPolicyInput input;
+    private volatile SpeechEngine speechEngine;
     private volatile Thread drainThread;
+    private volatile Thread initializationThread;
 
-    private boolean pipelineStarted;
+    private volatile AudioSession activeSession;
+
+    private final Pcm16AudioPreprocessor preprocessor =
+            new Pcm16AudioPreprocessor();
 
     private long receivedFrames;
-    private long receivedSamples;
+    private long submittedBlocks;
+    private long rejectedBlocks;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -54,7 +78,7 @@ public final class LiveSubAudioService extends Service {
         if (ACTION_STOP.equals(action)) {
             requestStop(true);
 
-            if (drainThread == null) {
+            if (initializationThread == null && drainThread == null) {
                 stopForeground(true);
                 stopSelf(startId);
             }
@@ -63,52 +87,132 @@ public final class LiveSubAudioService extends Service {
         }
 
         createChannel();
+
         startForeground(
                 NOTIFICATION_ID,
-                notification("正在启动系统音频入口")
+                notification("正在准备英文识别引擎")
         );
 
         startPipeline();
+
         return START_NOT_STICKY;
     }
 
     private void startPipeline() {
-        final AudioSession session;
-        final SystemAudioPolicyInput createdInput;
+        if (!pipelineStarted.compareAndSet(false, true)) {
+            return;
+        }
 
-        synchronized (this) {
-            // 一个 Service 实例只负责一个音频会话。
-            if (pipelineStarted) {
+        stopRequested = false;
+        inputStopped = true;
+        engineClosed.set(false);
+
+        frames.clear();
+        preprocessor.reset();
+
+        receivedFrames = 0L;
+        submittedBlocks = 0L;
+        rejectedBlocks = 0L;
+
+        AudioSession session = sessions.begin();
+        activeSession = session;
+
+        Thread initializer = new Thread(
+                () -> initializeAndStart(session),
+                "LiveSub-ASR-Init"
+        );
+
+        initializationThread = initializer;
+        initializer.start();
+    }
+
+    /**
+     * Model loading runs off the main thread.
+     * Audio capture starts only after the recognizer is ready.
+     */
+    private void initializeAndStart(AudioSession session) {
+        SherpaOnnxStreamingEngine engine =
+                new SherpaOnnxStreamingEngine();
+
+        speechEngine = engine;
+
+        engine.setListener(new SpeechEngine.Listener() {
+            @Override
+            public void onResult(SpeechResult result) {
+                if (result == null) return;
+
+                if (!sessions.isCurrent(
+                        result.sessionId,
+                        result.generation)) {
+                    return;
+                }
+
+                Log.i(TAG,
+                        (result.isFinal ? "ASR_FINAL: " : "ASR_PARTIAL: ")
+                                + result.text);
+            }
+
+            @Override
+            public void onError(
+                    String sessionId,
+                    long generation,
+                    Throwable error) {
+
+                if (!sessions.isCurrent(sessionId, generation)) {
+                    return;
+                }
+
+                Log.e(TAG, "ASR engine error", error);
+
+                updateNotification(
+                        "英文识别发生错误，请检查运行日志"
+                );
+            }
+        });
+
+        try {
+            File modelDirectory = new File(
+                    getFilesDir(),
+                    MODEL_DIRECTORY
+            );
+
+            Log.i(TAG,
+                    "Loading English model from: "
+                            + modelDirectory.getAbsolutePath());
+
+            engine.initialize(modelDirectory);
+
+            if (stopRequested) {
+                closeEngine();
+                finishWithoutInput();
                 return;
             }
 
-            pipelineStarted = true;
-            stopRequested = false;
-            inputStopped = false;
-
-            frames.clear();
-            receivedFrames = 0L;
-            receivedSamples = 0L;
-
-            session = sessions.begin();
-
-            createdInput = new SystemAudioPolicyInput(this);
-            input = createdInput;
-
-            Thread thread = new Thread(
-                    this::drainFrames,
-                    "LiveSub-FrameQueue"
+            engine.startSession(
+                    session.sessionId,
+                    session.generation
             );
 
-            drainThread = thread;
-            thread.start();
-        }
+            preprocessor.reset();
 
-        try {
+            Thread consumer = new Thread(
+                    this::drainFrames,
+                    "LiveSub-ASR-Audio"
+            );
+
+            drainThread = consumer;
+            consumer.start();
+
+            SystemAudioPolicyInput createdInput =
+                    new SystemAudioPolicyInput(this);
+
+            input = createdInput;
+            inputStopped = false;
+
             createdInput.start(session, new AudioInput.Listener() {
                 @Override
                 public void onFrame(AudioFrame frame) {
-                    if (frame != null) {
+                    if (frame != null && !stopRequested) {
                         frames.offer(frame);
                     }
                 }
@@ -120,51 +224,51 @@ public final class LiveSubAudioService extends Service {
                             error);
 
                     updateNotification(
-                            "音频输入异常：" + stage
+                            "系统音频输入异常：" + stage
                     );
                 }
 
                 @Override
                 public void onStopped(AudioSession ended) {
-                    Log.i(TAG,
-                            "Audio input stopped for session "
-                                    + (ended == null
-                                    ? "unknown"
-                                    : ended.sessionId));
+                    Log.i(TAG, "Audio input stopped");
 
-                    // onStopped 在最后一个 onFrame 之后执行。
-                    // 此后不再有新的帧进入队列。
-                    stopRequested = true;
                     inputStopped = true;
                 }
             });
 
             updateNotification(
-                    "系统音频入口运行中（48kHz 双声道）"
+                    "英文识别运行中；等待系统播放声音"
             );
 
             Log.i(TAG,
-                    "AudioPolicy input started: 48kHz stereo PCM16");
+                    "ASR pipeline started: 48kHz stereo to 16kHz mono");
 
         } catch (Throwable error) {
             Log.e(TAG,
-                    "Unable to start AudioPolicy input",
+                    "Unable to initialize or start ASR pipeline",
                     error);
 
-            stopRequested = true;
             inputStopped = true;
+            stopRequested = true;
 
             updateNotification(
-                    "音频入口启动失败；请检查系统特权权限"
+                    "启动失败：请检查模型文件和系统音频权限"
             );
+
+            closeEngine();
+
+            Thread consumer = drainThread;
+            if (consumer == null) {
+                finishWithoutInput();
+            }
+        } finally {
+            initializationThread = null;
         }
     }
 
     /**
-     * 唯一的队列消费者和会话收尾者。
-     *
-     * 只有输入停止，并且队列完全排空后，
-     * 才结束会话和停止 Service。
+     * Single consumer:
+     * AudioFrame -> 16kHz preprocessing -> SpeechEngine.
      */
     private void drainFrames() {
         long lastLog = System.currentTimeMillis();
@@ -173,18 +277,12 @@ public final class LiveSubAudioService extends Service {
             AudioFrame frame = frames.poll();
 
             if (frame != null) {
-                if (sessions.isCurrent(
-                        frame.sessionId,
-                        frame.generation)) {
-
-                    receivedFrames++;
-                    receivedSamples += frame.pcm16.length;
-                }
+                processFrame(frame);
             } else {
                 try {
-                    Thread.sleep(20L);
+                    Thread.sleep(10L);
                 } catch (InterruptedException ignored) {
-                    // 不提前退出；重新检查停止状态和队列。
+                    // Continue draining until input has stopped.
                 }
             }
 
@@ -193,7 +291,8 @@ public final class LiveSubAudioService extends Service {
             if (now - lastLog >= 5000L) {
                 Log.i(TAG,
                         "frames=" + receivedFrames
-                                + " samples=" + receivedSamples
+                                + " submitted=" + submittedBlocks
+                                + " rejected=" + rejectedBlocks
                                 + " queue=" + frames.size()
                                 + " dropped=" + frames.droppedCount());
 
@@ -201,28 +300,79 @@ public final class LiveSubAudioService extends Service {
             }
         }
 
+        SpeechEngine engine = speechEngine;
+
+        if (engine != null) {
+            try {
+                engine.finishSession();
+            } catch (Throwable error) {
+                Log.e(TAG, "Unable to finish ASR session", error);
+            }
+        }
+
+        // finishSession is queued before close, preserving worker order.
+        closeEngine();
+
         Log.i(TAG,
-                "Audio frame drain completed. frames="
+                "ASR audio drain completed. frames="
                         + receivedFrames
-                        + " samples=" + receivedSamples
+                        + " submitted=" + submittedBlocks
+                        + " rejected=" + rejectedBlocks
                         + " dropped=" + frames.droppedCount());
 
-        // 只有这个线程负责结束会话，避免重复 sessions.end()。
-        sessions.end();
-
-        input = null;
-        drainThread = null;
-
-        main.post(() -> {
-            stopForeground(true);
-            stopSelf();
-        });
+        finishSessionAndStopService();
     }
 
-    /**
-     * 更新停止状态和获取输入对象在锁内完成；
-     * 真正调用 input.stop() 必须在锁外执行。
-     */
+    private void processFrame(AudioFrame frame) {
+        AudioSession session = activeSession;
+
+        if (session == null
+                || !sessions.isCurrent(
+                        frame.sessionId,
+                        frame.generation)) {
+            return;
+        }
+
+        receivedFrames++;
+
+        try {
+            float[] samples = preprocessor.process(frame);
+
+            if (samples.length == 0) {
+                return;
+            }
+
+            SpeechEngine engine = speechEngine;
+
+            if (engine == null) {
+                Log.e(TAG, "Speech engine is unavailable");
+                return;
+            }
+
+            boolean accepted = engine.acceptAudio(
+                    samples,
+                    frame.timestampUs
+            );
+
+            if (accepted) {
+                submittedBlocks++;
+            } else {
+                rejectedBlocks++;
+
+                // Do not silently hide audio backpressure.
+                if (rejectedBlocks == 1
+                        || rejectedBlocks % 20 == 0) {
+                    Log.w(TAG,
+                            "ASR rejected audio block; total="
+                                    + rejectedBlocks);
+                }
+            }
+
+        } catch (Throwable error) {
+            Log.e(TAG, "Audio preprocessing failed", error);
+        }
+    }
+
     private void requestStop(boolean updateStatus) {
         SystemAudioPolicyInput activeInput;
 
@@ -240,7 +390,9 @@ public final class LiveSubAudioService extends Service {
         }
 
         if (updateStatus) {
-            updateNotification("正在停止并清空音频队列");
+            updateNotification(
+                    "正在停止音频并处理剩余识别数据"
+            );
         }
 
         if (activeInput != null) {
@@ -250,6 +402,50 @@ public final class LiveSubAudioService extends Service {
                 Log.e(TAG, "Unable to stop audio input", error);
             }
         }
+    }
+
+    private void closeEngine() {
+        if (!engineClosed.compareAndSet(false, true)) {
+            return;
+        }
+
+        SpeechEngine engine = speechEngine;
+        speechEngine = null;
+
+        if (engine != null) {
+            try {
+                engine.close();
+            } catch (Throwable error) {
+                Log.e(TAG, "Unable to close ASR engine", error);
+            }
+        }
+    }
+
+    private void finishWithoutInput() {
+        sessions.end();
+        activeSession = null;
+
+        pipelineStarted.set(false);
+
+        main.post(() -> {
+            stopForeground(true);
+            stopSelf();
+        });
+    }
+
+    private void finishSessionAndStopService() {
+        sessions.end();
+        activeSession = null;
+
+        input = null;
+        drainThread = null;
+
+        pipelineStarted.set(false);
+
+        main.post(() -> {
+            stopForeground(true);
+            stopSelf();
+        });
     }
 
     private void createChannel() {
