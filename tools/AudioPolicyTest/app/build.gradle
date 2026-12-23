@@ -1,0 +1,30 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.womomo8.livesub.audiopolicytest'
+    compileSdk 28
+
+    defaultConfig {
+        applicationId 'com.womomo8.livesub.audiopolicytest'
+        minSdk 28
+        targetSdk 28
+        versionCode 1
+        versionName '0.1-diagnostic'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+}

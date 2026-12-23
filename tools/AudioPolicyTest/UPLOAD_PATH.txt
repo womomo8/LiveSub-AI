@@ -1,0 +1,10 @@
+Repository: womomo8/LiveSub-AI
+
+1) Upload the contents of this folder to:
+   tools/AudioPolicyTest/
+
+2) Upload ci/audio-policy-test.yml to the repository root path:
+   .github/workflows/audio-policy-test.yml
+
+The workflow runs on the same push and builds the APK on GitHub Actions. It does not modify the device or boot image.
+The diagnostic APK is not the production LiveSub AI application.
