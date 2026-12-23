@@ -70,6 +70,15 @@ public final class LiveSubAudioService extends Service {
     private long submittedBlocks;
     private long rejectedBlocks;
 
+    // Audio timeline tracking. Accessed by the drain thread.
+    private long expectedNextSourceSampleFrameIndex;
+    private boolean hasExpectedSourcePosition;
+    private String lastSourceId;
+
+    // True when an audio block was rejected by the ASR engine.
+    // The next available frame must begin a fresh ASR segment.
+    private boolean asrInputGapPending;
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null
@@ -109,6 +118,7 @@ public final class LiveSubAudioService extends Service {
 
         frames.clear();
         preprocessor.reset();
+        resetAudioTimelineTracking();
 
         receivedFrames = 0L;
         submittedBlocks = 0L;
@@ -124,6 +134,13 @@ public final class LiveSubAudioService extends Service {
 
         initializationThread = initializer;
         initializer.start();
+    }
+
+    private void resetAudioTimelineTracking() {
+        expectedNextSourceSampleFrameIndex = 0L;
+        hasExpectedSourcePosition = false;
+        lastSourceId = null;
+        asrInputGapPending = false;
     }
 
     private void initializeAndStart(AudioSession session) {
@@ -189,6 +206,7 @@ public final class LiveSubAudioService extends Service {
                     );
 
                     preprocessor.reset();
+                    resetAudioTimelineTracking();
 
                     Thread consumer = new Thread(
                             this::drainFrames,
@@ -367,17 +385,52 @@ public final class LiveSubAudioService extends Service {
 
         receivedFrames++;
 
+        SpeechEngine engine = speechEngine;
+
         try {
+            boolean sourceDiscontinuity =
+                    frame.discontinuity
+                    || (hasExpectedSourcePosition
+                    && (frame.sourceSampleFrameIndex
+                    != expectedNextSourceSampleFrameIndex
+                    || !frame.sourceId.equals(lastSourceId)));
+
+            boolean discontinuity =
+                    sourceDiscontinuity || asrInputGapPending;
+
+            // Queue the boundary before submitting any audio from
+            // the new segment. This also applies when preprocessing
+            // produces zero samples during FIR warm-up.
+            if (discontinuity) {
+                if (engine != null) {
+                    engine.signalDiscontinuity();
+                    asrInputGapPending = false;
+
+                    Log.w(TAG,
+                            "ASR audio discontinuity: source="
+                                    + frame.sourceId
+                                    + " sampleIndex="
+                                    + frame.sourceSampleFrameIndex);
+                } else {
+                    asrInputGapPending = true;
+                }
+            }
+
             float[] samples = preprocessor.process(frame);
+
+            expectedNextSourceSampleFrameIndex =
+                    frame.sourceSampleFrameIndex + frame.sampleCount;
+
+            hasExpectedSourcePosition = true;
+            lastSourceId = frame.sourceId;
 
             if (samples.length == 0) {
                 return;
             }
 
-            SpeechEngine engine = speechEngine;
-
             if (engine == null) {
                 Log.e(TAG, "Speech engine is unavailable");
+                asrInputGapPending = true;
                 return;
             }
 
@@ -390,6 +443,7 @@ public final class LiveSubAudioService extends Service {
                 submittedBlocks++;
             } else {
                 rejectedBlocks++;
+                asrInputGapPending = true;
 
                 if (rejectedBlocks == 1
                         || rejectedBlocks % 20 == 0) {
@@ -400,7 +454,11 @@ public final class LiveSubAudioService extends Service {
             }
 
         } catch (Throwable error) {
-            Log.e(TAG, "Audio preprocessing failed", error);
+            // This frame did not reliably reach ASR. The next
+            // valid frame must start a new recognition segment.
+            asrInputGapPending = true;
+
+            Log.e(TAG, "Audio preprocessing or submission failed", error);
         }
     }
 
