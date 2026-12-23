@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.speech;
 
 import java.io.File;
@@ -51,6 +50,8 @@ public interface SpeechEngine {
 
     /**
      * 启动带有上游时间段身份的识别会话。
+     *
+     * 具体识别引擎必须显式实现。
      */
     default void startSession(
             String sessionId,
@@ -79,6 +80,8 @@ public interface SpeechEngine {
 
     /**
      * 通知识别引擎建立新的音频时间段。
+     *
+     * 具体识别引擎必须显式实现。
      */
     default void signalDiscontinuity(
             String nextTimelineSegmentId) {
@@ -100,6 +103,8 @@ public interface SpeechEngine {
      * 不代表媒体播放时间。
      *
      * 如果引擎拒绝音频，必须返回 false。
+     *
+     * 此旧接口不包含完整采样映射。
      */
     boolean acceptAudio(
             float[] samples,
@@ -108,12 +113,21 @@ public interface SpeechEngine {
     /**
      * 提交带有完整预处理采样映射的音频。
      *
-     * 默认实现保留旧引擎的兼容能力。
-     * 支持时间映射的引擎应覆盖此方法，
+     * 具体识别引擎必须显式覆盖此方法，
      * 将映射元数据与音频一起放入有序处理队列。
      *
-     * 不得只保存最后一次映射，
-     * 也不得将采集到达时间当作媒体时间。
+     * 默认实现拒绝不支持完整映射的旧引擎，
+     * 不得降级调用旧接口并静默丢失：
+     *
+     * - sessionId
+     * - generation
+     * - sourceId
+     * - timelineSegmentId
+     * - 原始采样位置映射
+     * - discontinuity
+     * - mappingQuality
+     *
+     * 如果引擎没有实现完整映射接口，返回 false。
      */
     default boolean acceptAudio(
             Pcm16AudioPreprocessor.ProcessedAudio audio) {
@@ -122,9 +136,7 @@ public interface SpeechEngine {
             return false;
         }
 
-        return acceptAudio(
-                audio.samples,
-                audio.captureArrivalTimeUs);
+        return false;
     }
 
     /**
