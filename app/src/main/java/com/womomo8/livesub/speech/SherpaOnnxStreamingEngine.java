@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.speech;
 
 import com.k2fsa.sherpa.onnx.OnlineRecognizer;
@@ -7,6 +6,7 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizerResult;
 import com.k2fsa.sherpa.onnx.OnlineStream;
 
 import java.io.File;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
@@ -41,7 +41,12 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
     private String workerSessionId;
     private long workerGeneration;
-    private long latestTimestampUs;
+    private long latestTimestampUs =
+            SpeechResult.UNKNOWN_TIME_US;
+
+    // Identity and revision belong to the current ASR segment.
+    private String currentSegmentId;
+    private long currentRevision;
     private String lastPartialText = "";
 
     public SherpaOnnxStreamingEngine() {
@@ -146,6 +151,11 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     "Session ID is empty");
         }
 
+        if (generation < 0L) {
+            throw new IllegalArgumentException(
+                    "Generation must not be negative");
+        }
+
         synchronized (stateLock) {
             if (closed || !initialized) {
                 throw new IllegalStateException(
@@ -183,6 +193,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             long timestampUs) {
 
         if (samples == null || samples.length == 0) {
+            return false;
+        }
+
+        if (timestampUs < SpeechResult.UNKNOWN_TIME_US) {
             return false;
         }
 
@@ -314,7 +328,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     SherpaOnnxModelConfigFactory.create(
                             command.modelDirectory);
 
-            // sherpa-onnx v1.12.40 constructor:
+            // sherpa-onnx v1.12.40:
             // OnlineRecognizer(OnlineRecognizerConfig config)
             recognizer = new OnlineRecognizer(config);
 
@@ -354,8 +368,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             workerSessionId = command.sessionId;
             workerGeneration = command.generation;
-            latestTimestampUs = 0L;
-            lastPartialText = "";
+
+            beginNewSegment();
 
         } catch (Throwable error) {
             releaseStream();
@@ -386,8 +400,12 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             if (recognizer.isEndpoint(stream)) {
                 emitFinalResult();
+
                 recognizer.reset(stream);
-                lastPartialText = "";
+
+                // Endpoint starts a new recognition segment,
+                // while preserving the playback session.
+                beginNewSegment();
             }
 
         } catch (Throwable error) {
@@ -453,8 +471,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             // Preserve the playback session identity.
             workerSessionId = sessionId;
             workerGeneration = generation;
-            latestTimestampUs = 0L;
-            lastPartialText = "";
+
+            beginNewSegment();
 
         } catch (Throwable error) {
             releaseStream();
@@ -479,13 +497,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     && !text.equals(lastPartialText)) {
 
                 lastPartialText = text;
+                currentRevision++;
 
                 emitResult(
-                        workerSessionId,
-                        workerGeneration,
-                        latestTimestampUs,
-                        text,
-                        false);
+                        SpeechResult.Stability.PARTIAL);
             }
         }
     }
@@ -500,12 +515,19 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             return;
         }
 
-        emitResult(
-                workerSessionId,
-                workerGeneration,
-                latestTimestampUs,
-                text,
-                true);
+        // A final result may contain a newer text revision.
+        // If its text is unchanged, retain the existing revision.
+        if (!text.equals(lastPartialText)) {
+            lastPartialText = text;
+            currentRevision++;
+        }
+
+        // A non-empty segment must have at least revision 1.
+        if (currentRevision < 1L) {
+            currentRevision = 1L;
+        }
+
+        emitResult(SpeechResult.Stability.FINAL);
     }
 
     private void handleFinish(FinishCommand command) {
@@ -541,26 +563,44 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 && generation == workerGeneration;
     }
 
+    /**
+     * Create a new ASR recognition segment.
+     *
+     * timelineSegmentId is intentionally not generated here:
+     * it must come from the upstream audio timeline.
+     */
+    private void beginNewSegment() {
+        currentSegmentId = UUID.randomUUID().toString();
+        currentRevision = 0L;
+        lastPartialText = "";
+
+        latestTimestampUs =
+                SpeechResult.UNKNOWN_TIME_US;
+    }
+
     private void emitResult(
-            String sessionId,
-            long generation,
-            long timestampUs,
-            String text,
-            boolean isFinal) {
+            SpeechResult.Stability stability) {
 
         Listener current = listener;
 
-        if (current == null) {
+        if (current == null
+                || workerSessionId == null
+                || currentSegmentId == null
+                || currentRevision < 1L) {
             return;
         }
 
         try {
             current.onResult(new SpeechResult(
-                    sessionId,
-                    generation,
-                    timestampUs,
-                    text,
-                    isFinal));
+                    workerSessionId,
+                    workerGeneration,
+                    null,
+                    currentSegmentId,
+                    currentRevision,
+                    lastPartialText,
+                    stability,
+                    stability == SpeechResult.Stability.FINAL,
+                    latestTimestampUs));
 
         } catch (Throwable ignored) {
             // Listener failure must not terminate the worker.
@@ -626,8 +666,13 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
         workerSessionId = null;
         workerGeneration = 0L;
-        latestTimestampUs = 0L;
+
+        currentSegmentId = null;
+        currentRevision = 0L;
         lastPartialText = "";
+
+        latestTimestampUs =
+                SpeechResult.UNKNOWN_TIME_US;
 
         if (oldStream != null) {
             try {
