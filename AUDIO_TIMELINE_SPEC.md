@@ -67,22 +67,51 @@ LiveSub AI — 音频时间轴规范
 
 3.1 AudioFrame 必须保留的信息
 
-每个音频块至少需要：
+AudioFrame 是所有音频来源进入 LiveSub AI 后使用的统一原始音频数据单元。
 
-字段| 含义
-sessionId| 播放会话
-generation| 会话代次
-sourceId| 音频来源
-sequence| 音频块序号
-timestampUs| 读取完成时的单调时钟时间
-sampleRate| 原始采样率
-channels| 声道数
-encoding| PCM 编码
-sampleCount| 每声道采样帧数
-sourceSampleFrameIndex| 连续时间段内的原始采样帧位置
-discontinuity| 是否存在音频时间轴缺口
+系统音频和播放器音频必须遵循同一数据契约，不得各自定义不同的核心音频帧结构。
 
-"sampleCount" 表示每声道的采样帧数，不是交错 PCM 数组中的 short 数量。
+统一字段：
+
+字段 | 类型 | 含义
+sessionId | String | 播放会话唯一标识
+generation | long | 会话代次
+sourceId | String | 音频来源标识
+sequence | long | 当前来源内递增的音频块序号
+timelineSegmentId | String | 连续音频时间段标识
+timestampUs | long | AudioRecord 或音频来源读取完成时的 elapsedRealtime 单调时钟时间
+sampleRate | int | 原始音频采样率
+channels | int | 原始音频声道数
+encoding | AudioEncoding | 原始音频编码格式
+sampleCount | int | 当前音频块每声道的采样帧数
+sourceSampleFrameIndex | long | 当前音频块首采样帧在所属时间段内的位置
+discontinuity | boolean | 当前音频块是否标记时间轴不连续
+discontinuityReason | String | 时间轴不连续原因；无缺口时为空
+data | byte[] 或 short[] | 原始音频数据，具体类型由 encoding 决定
+
+字段约束：
+
+1. sessionId 和 generation 必须共同用于隔离播放会话。
+2. sourceId 用于区分系统音频和播放器音频来源。
+3. sequence 用于检测丢帧、重复帧和乱序。
+4. timelineSegmentId 表示连续音频时间段，不等同于 ASR segmentId。
+5. timestampUs 只表示读取完成附近的单调时钟时间，不代表硬件首样本时间或媒体播放时间。
+6. sourceSampleFrameIndex 表示每声道采样帧位置，不是 PCM 数组元素位置。
+7. sampleCount 表示每声道采样帧数，不是交错 PCM 数组中的 short 数量。
+8. 同一 timelineSegmentId 内，连续音频块的采样位置必须连续。
+9. 发生音频缺口、来源切换或时间轴重建时，必须建立新的 timelineSegmentId。
+10. 原始音频 data 不得被预处理器直接修改。
+11. 无法确定时间信息时必须明确标记，不得伪造时间戳或采样位置。
+
+采样位置计算：
+
+当前块结束位置：
+
+P_end = sourceSampleFrameIndex + sampleCount
+
+下一个连续音频块的起始位置必须等于前一个块的结束位置。
+
+音频采样帧数量必须按每声道计算。
 
 例如：
 
@@ -92,6 +121,10 @@ discontinuity| 是否存在音频时间轴缺口
 - 声道数：2。
 - 每声道采样帧数：2048。
 - 音频时长：约 42.67ms。
+
+AudioFrame 是原始音频数据契约。
+
+预处理采样映射必须由独立的 PreprocessTimelineMapping 表达，不得把预处理后的采样位置覆盖原始采样位置。
 
 3.2 采样位置
 
