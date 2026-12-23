@@ -36,6 +36,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private long acceptedGeneration;
     private boolean acceptingAudio;
 
+    // Protected by stateLock. Coalesces consecutive pending
+    // discontinuities when no audio command exists between them.
+    private DiscontinuityCommand pendingDiscontinuityCommand;
+
     // Native objects are accessed only by the worker thread.
     private OnlineRecognizer recognizer;
     private OnlineStream stream;
@@ -208,6 +212,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             acceptedSessionId = sessionId;
             acceptedGeneration = generation;
             acceptingAudio = true;
+            pendingDiscontinuityCommand = null;
 
             commands.add(new StartCommand(
                     sessionId,
@@ -252,10 +257,20 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 return;
             }
 
-            commands.add(new DiscontinuityCommand(
-                    acceptedSessionId,
-                    acceptedGeneration,
-                    nextTimelineSegmentId));
+            if (pendingDiscontinuityCommand != null) {
+                pendingDiscontinuityCommand.nextTimelineSegmentId =
+                        nextTimelineSegmentId;
+                return;
+            }
+
+            DiscontinuityCommand command =
+                    new DiscontinuityCommand(
+                            acceptedSessionId,
+                            acceptedGeneration,
+                            nextTimelineSegmentId);
+
+            pendingDiscontinuityCommand = command;
+            commands.add(command);
         }
     }
 
@@ -298,6 +313,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                         timestampUs,
                         copy));
 
+                pendingDiscontinuityCommand = null;
+
                 queued = true;
                 return true;
             }
@@ -316,6 +333,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             }
 
             acceptingAudio = false;
+            pendingDiscontinuityCommand = null;
 
             commands.add(new FinishCommand(
                     acceptedSessionId,
@@ -333,6 +351,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             closed = true;
             acceptingAudio = false;
             acceptedSessionId = null;
+            pendingDiscontinuityCommand = null;
 
             commands.add(new CloseCommand());
         }
@@ -350,6 +369,12 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         try {
             while (true) {
                 Command command = commands.take();
+
+                synchronized (stateLock) {
+                    if (pendingDiscontinuityCommand == command) {
+                        pendingDiscontinuityCommand = null;
+                    }
+                }
 
                 if (command instanceof CloseCommand) {
                     break;
@@ -831,7 +856,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private static final class DiscontinuityCommand extends Command {
         final String sessionId;
         final long generation;
-        final String nextTimelineSegmentId;
+        String nextTimelineSegmentId;
 
         DiscontinuityCommand(
                 String sessionId,
