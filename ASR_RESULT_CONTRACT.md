@@ -264,6 +264,7 @@ token 数据属于可选数据。缺失或无效不得导致有效英文识别�
 
 这些约束是当前数据结构的有效性要求，不得由后续实现随意放宽。
 
+
 ## 六、SpeechTimelineResult 时间轴增强结果
 
 SpeechTimelineResult 是经过时间轴处理层增强后的识别结果。
@@ -289,6 +290,7 @@ SpeechTimelineResult 是经过时间轴处理层增强后的识别结果。
 - tokenTimestampsSeconds
 - tokenTimestampOrigin
 - tokenTimestampValidity
+- tokenTimestampAnchorStatus
 
 字段语义：
 
@@ -298,8 +300,17 @@ SpeechTimelineResult 是经过时间轴处理层增强后的识别结果。
 - timeQuality 表示整体字幕时间范围的质量。
 - tokens 保留原始识别 token。
 - tokenTimestampsSeconds 保留原始 ASR 秒级 token 时间戳，不得覆盖或改写。
-- tokenTimestampOrigin 保留原始 token 时间戳来源。
-- tokenTimestampValidity 保留原始 token 时间戳有效性。
+- tokenTimestampOrigin 保留原始 token 时间戳来源及时间语义。
+- tokenTimestampValidity 保留原始 token 时间戳数组的有效性。
+- tokenTimestampAnchorStatus 表示原始 token 时间戳与音频采样位置或绝对时间之间的对应关系是否已经验证。
+
+tokenTimestampAnchorStatus 使用以下状态：
+
+- VERIFIED：对应关系已经通过源码核实和必要测试验证。
+- UNVERIFIED：时间戳存在，但其时间锚点或对应关系尚未验证。
+- UNAVAILABLE：没有可用的时间戳或无法建立对应关系。
+
+tokenTimestampAnchorStatus、tokenTimestampOrigin 和 tokenTimestampValidity 必须分别管理，三者不能互相替代。
 
 SpeechTimelineResult 必须完整保留原始 SpeechResult 的：
 
@@ -323,6 +334,7 @@ SpeechTimelineResult 必须完整保留原始 SpeechResult 的：
 时间信息不可用时，必须明确标记，不得因此丢弃有效英文文本。
 
 注意：当前仓库尚未实现独立的 SpeechTimelineResult 数据类。这里定义的是目标时间轴增强结果契约，不代表该类已经存在或已经完成时间映射。
+
 
 ## 七、时间质量管理
 
@@ -350,18 +362,23 @@ SpeechTimelineResult 必须完整保留原始 SpeechResult 的：
 
 现有 SubtitleRecord.UNKNOWN_TIME_US 可以继续用于表示未知字幕时间。
 
+
 ## 八、Token 时间戳规则
 
 Token 信息属于可选数据。
 
 如果所选 ASR 引擎能够提供 token 数据，系统应尽可能保留原始 token 和原始时间戳。
 
-统一字段：
+SpeechResult 原始数据字段：
 
 - tokens
 - tokenTimestampsSeconds
 - tokenTimestampOrigin
 - tokenTimestampValidity
+
+SpeechTimelineResult 时间轴增强字段：
+
+- tokenTimestampAnchorStatus
 
 tokenTimestampsSeconds 的单位为秒，表示 ASR 引擎提供的原始时间戳。
 
@@ -371,6 +388,12 @@ tokenTimestampOrigin 与 tokenTimestampValidity 必须独立管理：
 
 - Origin 描述时间戳来源及其时间语义。
 - Validity 描述原始时间戳数组的数据有效性。
+
+tokenTimestampAnchorStatus 只用于表示时间轴增强阶段对原始时间戳锚点及对应关系的验证状态：
+
+- VERIFIED：对应关系已经通过源码核实和必要测试验证。
+- UNVERIFIED：对应关系尚未验证。
+- UNAVAILABLE：没有可用时间戳或无法建立对应关系。
 
 不得因为 token 时间戳缺失或无效而丢弃有效英文文本。
 
@@ -386,6 +409,7 @@ Sherpa-onnx v1.12.40 的 token 时间戳起点语义，以及 endpoint reset 后
 在验证完成之前，禁止直接把 token 时间戳当作绝对字幕时间。
 
 原始 token 时间戳必须始终保留。任何未来的采样位置映射或绝对时间转换，都必须产生独立的映射结果，不得修改原始数据。
+
 
 ## 九、识别结果与字幕记录的关联
 
