@@ -302,6 +302,8 @@ SpeechTimelineResult 是经过时间轴处理层增强后的识别结果。
 
 - 原始识别身份、文本和状态必须从 SpeechResult 保留。
 - captureArrivalTimeUs 保留原始采集到达时间，仅用于追溯和诊断。
+- asrSegmentStartTimeSeconds 必须原样保留 SpeechResult 中的 ASR 片段起点，不得重新推算或改写。
+- 当 asrSegmentStartTimeSeconds 为 UNKNOWN_TIME_SECONDS 时，时间轴结果也必须保留该未知状态。
 - startTimeUs 和 endTimeUs 表示时间轴处理层生成的字幕时间范围。
 - timeQuality 表示整体字幕时间范围的质量。
 - tokens 保留原始识别 token。
@@ -327,9 +329,10 @@ SpeechTimelineResult 必须完整保留原始 SpeechResult 的：
 - revision。
 - text。
 - stability。
-- isFinal。
-- captureArrivalTimeUs。
-- 原始 token 数据及其来源和有效性状态。
+- isFinal
+- captureArrivalTimeUs
+- asrSegmentStartTimeSeconds
+- startTimeUs
 
 原始 token 时间戳与时间轴映射后的时间信息属于不同数据。
 
