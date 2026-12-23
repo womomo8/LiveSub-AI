@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.speech;
 
 import com.womomo8.livesub.audio.AudioFrame;
@@ -167,6 +168,20 @@ public final class Pcm16AudioPreprocessor {
             throw new IllegalArgumentException(
                     "Invalid source sample position");
         }
+    }
+
+    /**
+     * Clears FIR history without changing source timeline tracking.
+     *
+     * Call this when the audio timeline manager detects a
+     * discontinuity that is not necessarily marked on AudioFrame,
+     * such as a source change or an ASR input rejection.
+     *
+     * The original source-position tracking is preserved so that
+     * decimation remains aligned to the source sample timeline.
+     */
+    public synchronized void signalDiscontinuity() {
+        resetFilterHistory();
     }
 
     /**
