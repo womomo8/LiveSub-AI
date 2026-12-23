@@ -60,11 +60,15 @@ public final class AudioFrame {
             throw new IllegalArgumentException("PCM data is null");
         }
 
-        if (sampleCount < 0 || sourceSampleFrameIndex < 0L) {
+        if (sequence < 0L) {
+            throw new IllegalArgumentException("Invalid frame sequence");
+        }
+
+        if (sampleCount <= 0 || sourceSampleFrameIndex < 0L) {
             throw new IllegalArgumentException("Invalid sample position");
         }
 
-        if (pcm16.length != sampleCount * channels) {
+        if ((long) sampleCount * channels != pcm16.length) {
             throw new IllegalArgumentException(
                     "PCM length does not match sampleCount and channels");
         }
