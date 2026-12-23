@@ -315,11 +315,11 @@ public final class MainActivity extends Activity {
             try {
                 Class<?> policyClass = Class.forName("android.media.audiopolicy.AudioPolicy");
                 AudioManager.class.getMethod("unregisterAudioPolicyAsync", policyClass)
-        .invoke(audioManager, currentPolicy);
-                logLine("unregisterAudioPolicyAsync：调用完成。\\n");
+                        .invoke(audioManager, currentPolicy);
+                logLine("unregisterAudioPolicyAsync：调用完成。\n");
             } catch (Throwable t) {
-                logLine("unregisterAudioPolicy 失败：" + describe(t) + "\n");
-                Log.e(TAG, "unregisterAudioPolicy failed", t);
+                logLine("unregisterAudioPolicyAsync 调用失败：" + describe(t) + "\n");
+                Log.e(TAG, "unregisterAudioPolicyAsync failed", t);
             }
         }
         mix = null;
