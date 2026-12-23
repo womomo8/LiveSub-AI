@@ -1,11 +1,16 @@
 
 package com.womomo8.livesub.speech;
 
+import java.util.Arrays;
+
 /**
  * Immutable recognition result emitted by a SpeechEngine.
  *
  * A SpeechResult represents one revision of one recognition segment.
- * Timeline information is kept separate from recognition identity.
+ * Raw token information is preserved when the engine provides it.
+ *
+ * Token timestamps are raw ASR timestamps.
+ * They must not be treated as absolute media time.
  */
 public final class SpeechResult {
 
@@ -15,6 +20,26 @@ public final class SpeechResult {
         FINAL
     }
 
+    /**
+     * 原始 token 时间戳的来源。
+     */
+    public enum TokenTimestampOrigin {
+        UNKNOWN,
+        UNAVAILABLE,
+        SHERPA_SEGMENT_RELATIVE
+    }
+
+    /**
+     * 原始 token 时间戳的有效状态。
+     */
+    public enum TokenTimestampValidity {
+        UNAVAILABLE,
+        VALID,
+        MISSING,
+        COUNT_MISMATCH,
+        INVALID
+    }
+
     public static final long UNKNOWN_TIME_US = -1L;
 
     public final String sessionId;
@@ -22,7 +47,6 @@ public final class SpeechResult {
 
     /**
      * Continuous audio timeline segment identity.
-     * Null means that the upstream timeline identity is unavailable.
      */
     public final String timelineSegmentId;
 
@@ -54,6 +78,17 @@ public final class SpeechResult {
     @Deprecated
     public final long timestampUs;
 
+    private final String[] tokens;
+    private final float[] tokenTimestampsSeconds;
+
+    public final TokenTimestampOrigin tokenTimestampOrigin;
+    public final TokenTimestampValidity tokenTimestampValidity;
+
+    /**
+     * 兼容旧构造方式。
+     *
+     * 旧调用没有提供 token 信息。
+     */
     public SpeechResult(
             String sessionId,
             long generation,
@@ -64,6 +99,42 @@ public final class SpeechResult {
             Stability stability,
             boolean isFinal,
             long captureArrivalTimeUs) {
+
+        this(
+                sessionId,
+                generation,
+                timelineSegmentId,
+                segmentId,
+                revision,
+                text,
+                stability,
+                isFinal,
+                captureArrivalTimeUs,
+                null,
+                null,
+                TokenTimestampOrigin.UNAVAILABLE
+        );
+    }
+
+    /**
+     * 创建包含原始 token 信息的识别结果。
+     *
+     * tokenTimestampsSeconds 是 ASR 原始时间戳，
+     * 不代表媒体时间或 elapsedRealtime。
+     */
+    public SpeechResult(
+            String sessionId,
+            long generation,
+            String timelineSegmentId,
+            String segmentId,
+            long revision,
+            String text,
+            Stability stability,
+            boolean isFinal,
+            long captureArrivalTimeUs,
+            String[] tokens,
+            float[] tokenTimestampsSeconds,
+            TokenTimestampOrigin tokenTimestampOrigin) {
 
         if (sessionId == null || sessionId.length() == 0) {
             throw new IllegalArgumentException("sessionId");
@@ -117,7 +188,95 @@ public final class SpeechResult {
         this.isFinal = isFinal;
         this.captureArrivalTimeUs = captureArrivalTimeUs;
 
-        // Preserve the old field name during migration.
         this.timestampUs = captureArrivalTimeUs;
+
+        this.tokens = tokens == null
+                ? new String[0]
+                : Arrays.copyOf(tokens, tokens.length);
+
+        this.tokenTimestampsSeconds =
+                tokenTimestampsSeconds == null
+                        ? new float[0]
+                        : Arrays.copyOf(
+                                tokenTimestampsSeconds,
+                                tokenTimestampsSeconds.length
+                        );
+
+        this.tokenTimestampOrigin =
+                tokenTimestampOrigin == null
+                        ? TokenTimestampOrigin.UNKNOWN
+                        : tokenTimestampOrigin;
+
+        this.tokenTimestampValidity =
+                validateTokenTimestamps(
+                        this.tokens,
+                        this.tokenTimestampsSeconds
+                );
+    }
+
+    /**
+     * 获取 token 副本，避免外部修改内部数据。
+     */
+    public String[] getTokens() {
+        return Arrays.copyOf(tokens, tokens.length);
+    }
+
+    /**
+     * 获取以秒为单位的原始 ASR token 时间戳副本。
+     */
+    public float[] getTokenTimestampsSeconds() {
+        return Arrays.copyOf(
+                tokenTimestampsSeconds,
+                tokenTimestampsSeconds.length
+        );
+    }
+
+    /**
+     * 当前结果是否具有有效的 token 时间戳。
+     */
+    public boolean hasValidTokenTimestamps() {
+        return tokenTimestampValidity
+                == TokenTimestampValidity.VALID;
+    }
+
+    private static TokenTimestampValidity validateTokenTimestamps(
+            String[] tokens,
+            float[] timestamps) {
+
+        if (tokens.length == 0 && timestamps.length == 0) {
+            return TokenTimestampValidity.UNAVAILABLE;
+        }
+
+        if (tokens.length == 0) {
+            return TokenTimestampValidity.COUNT_MISMATCH;
+        }
+
+        if (timestamps.length == 0) {
+            return TokenTimestampValidity.MISSING;
+        }
+
+        if (tokens.length != timestamps.length) {
+            return TokenTimestampValidity.COUNT_MISMATCH;
+        }
+
+        float previous = -1.0f;
+
+        for (float timestamp : timestamps) {
+
+            if (Float.isNaN(timestamp)
+                    || Float.isInfinite(timestamp)
+                    || timestamp < 0.0f) {
+
+                return TokenTimestampValidity.INVALID;
+            }
+
+            if (timestamp < previous) {
+                return TokenTimestampValidity.INVALID;
+            }
+
+            previous = timestamp;
+        }
+
+        return TokenTimestampValidity.VALID;
     }
 }
