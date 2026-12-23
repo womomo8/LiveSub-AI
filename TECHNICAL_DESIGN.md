@@ -530,6 +530,7 @@ SpeechEngine 负责：
 各识别引擎可以使用不同的底层 API，但对外输出必须遵守 ASR_RESULT_CONTRACT.md。
 
 
+
 8.2 识别结果数据结构
 
 SpeechResult 是识别引擎输出的基础结果。
@@ -546,6 +547,7 @@ SpeechResult
  ├── stability
  ├── isFinal
  ├── captureArrivalTimeUs
+ ├── asrSegmentStartTimeSeconds
  ├── tokens
  ├── tokenTimestampsSeconds
  ├── tokenTimestampOrigin
@@ -562,6 +564,7 @@ SpeechResult
 - stability：识别结果状态。
 - isFinal：是否已经完成当前识别片段。
 - captureArrivalTimeUs：音频采集到达时间。
+- asrSegmentStartTimeSeconds：识别引擎提供的原始 ASR 识别片段起点，单位为秒；不可用时使用 UNKNOWN_TIME_SECONDS。
 - tokens：识别引擎提供的原始 token 文本。
 - tokenTimestampsSeconds：识别引擎提供的原始 token 时间戳，单位为秒。
 - tokenTimestampOrigin：原始 token 时间戳的来源及时间语义。
@@ -570,6 +573,8 @@ SpeechResult
 timelineSegmentId 尚不可用时，必须明确表示不可用，不得伪造时间段身份。
 
 captureArrivalTimeUs 只能表示音频采集到达时间，不得将其直接当作媒体播放时间或字幕绝对时间。
+
+asrSegmentStartTimeSeconds 必须保留识别引擎提供的原始片段起点，不得重新推算或改写。UNKNOWN_TIME_SECONDS 表示起点不可用，不得当作有效的零秒起点，也不得解释为 elapsedRealtime、媒体播放时间或绝对字幕时间。
 
 tokenTimestampsSeconds 必须保留原始 ASR 时间语义，不得直接解释为 elapsedRealtime、媒体播放时间或绝对字幕时间。
 
@@ -633,6 +638,7 @@ revision 只表示同一个识别片段内部的文本修订版本。
 不同 segmentId 之间不得共用 revision 计数器。
 
 
+
 8.5 时间轴结果与识别结果分离
 
 SpeechResult 不负责伪造或推断尚未验证的媒体时间。
@@ -654,6 +660,7 @@ SpeechTimelineResult
  ├── stability
  ├── isFinal
  ├── captureArrivalTimeUs
+ ├── asrSegmentStartTimeSeconds
  ├── tokens
  ├── tokenTimestampsSeconds
  ├── tokenTimestampOrigin
@@ -667,6 +674,8 @@ SpeechTimelineResult
 
 - 原始识别身份、文本和状态必须从 SpeechResult 保留。
 - captureArrivalTimeUs 保留原始音频采集到达时间，仅用于追溯和诊断。
+- asrSegmentStartTimeSeconds 必须原样保留 SpeechResult 中的 ASR 片段起点，不得重新推算或改写。
+- 当 asrSegmentStartTimeSeconds 为 UNKNOWN_TIME_SECONDS 时，时间轴结果也必须保留该未知状态。
 - tokens 保留原始识别 token。
 - tokenTimestampsSeconds 保留原始 ASR 秒级时间戳，不得覆盖或改写。
 - tokenTimestampOrigin 保留原始时间戳来源及时间语义。
