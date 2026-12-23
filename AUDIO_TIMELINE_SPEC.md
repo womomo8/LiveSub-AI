@@ -480,14 +480,13 @@ Sherpa 的 token timestamps 可能存在，也可能缺失。
 
 7.2 Token 数据
 
-识别结果应尽可能保留：
+SpeechResult 原始识别结果应尽可能保留：
 
 - text。
 - tokens。
 - tokenTimestampsSeconds。
 - tokenTimestampOrigin。
 - tokenTimestampValidity。
-- token 时间锚点验证状态。
 - segmentId。
 - sessionId。
 - generation。
@@ -500,9 +499,11 @@ tokenTimestampOrigin 表示原始时间戳的来源及时间语义。
 
 tokenTimestampValidity 表示原始 token 与时间戳数组的数据有效性。
 
-时间锚点验证状态独立于上述两个字段，表示原始时间戳能否可靠地映射到音频采样位置或绝对时间。
+tokenTimestampAnchorStatus 不属于 SpeechResult 原始识别字段，只属于时间轴增强后的 SpeechTimelineResult。
 
-如果底层 API 没有提供某个字段，必须明确标记不可用，不得伪造。
+tokenTimestampAnchorStatus 独立表示原始时间戳能否可靠地映射到音频采样位置或绝对时间。
+
+如果底层 API 没有提供某个原始字段，必须明确标记不可用，不得伪造。
 
 7.3 时间戳锚点
 
@@ -517,7 +518,7 @@ tokenTimestampValidity 表示原始 token 与时间戳数组的数据有效性�
 - 不得直接转换为绝对字幕时间。
 - 不得仅凭时间戳数值有效，就认为时间锚点已经验证。
 
-时间锚点验证状态必须明确区分：
+时间轴增强阶段必须为 tokenTimestampAnchorStatus 明确设置以下状态：
 
 - VERIFIED：对应关系已经通过源码核实和必要测试验证。
 - UNVERIFIED：时间戳存在，但其时间锚点或对应关系尚未验证。
@@ -525,7 +526,7 @@ tokenTimestampValidity 表示原始 token 与时间戳数组的数据有效性�
 
 只有 VERIFIED 的时间戳，才允许参与正式绝对时间换算。
 
-时间锚点验证状态不得替代 tokenTimestampOrigin 或 tokenTimestampValidity。
+tokenTimestampAnchorStatus 不得替代 tokenTimestampOrigin 或 tokenTimestampValidity。
 
 7.4 Token 时间范围
 
@@ -712,7 +713,7 @@ elapsedRealtime 单调时钟
 - tokenTimestampsSeconds
 - tokenTimestampOrigin
 - tokenTimestampValidity
-- token 时间锚点验证状态
+- tokenTimestampAnchorStatus
 - startTimeUs
 - endTimeUs
 - timeQuality
@@ -725,9 +726,19 @@ elapsedRealtime 单调时钟
 - tokenTimestampsSeconds 保留原始 ASR 秒级时间戳，不得覆盖或改写。
 - tokenTimestampOrigin 保留原始时间戳来源及时间语义。
 - tokenTimestampValidity 保留原始 token 时间戳数组的有效性。
-- token 时间锚点验证状态独立表示原始时间戳与音频采样位置或绝对时间之间的对应关系是否已经验证。
-- startTimeUs 和 endTimeUs 表示时间轴处理层生成的字幕时间范围。
-- timeQuality 表示整体字幕时间范围的质量。
+- tokenTimestampAnchorStatus 独立表示原始时间戳与音频采样位置或绝对时间之间的对应关系是否已经验证。
+
+tokenTimestampAnchorStatus 使用以下状态：
+
+- VERIFIED：对应关系已经通过源码核实和必要测试验证。
+- UNVERIFIED：时间戳存在，但其时间锚点或对应关系尚未验证。
+- UNAVAILABLE：没有可用的时间戳或无法建立对应关系。
+
+tokenTimestampAnchorStatus、tokenTimestampOrigin 和 tokenTimestampValidity 必须分别管理，三者不能互相替代。
+
+startTimeUs 和 endTimeUs 表示时间轴处理层生成的字幕时间范围。
+
+timeQuality 表示整体字幕时间范围的质量。
 
 原始 token 时间戳与映射后的采样位置、绝对时间属于不同数据。
 
@@ -738,8 +749,6 @@ SpeechTimelineResult 必须保留 SpeechResult 的原始识别身份、文本状
 时间信息不可用时，必须明确标记，不得伪造时间，也不得因此丢弃有效英文文本。
 
 当前仓库尚未实现独立的 SpeechTimelineResult 数据类。本节定义的是目标时间轴增强结果契约，不代表该类已经实现或时间映射已经完成。
-
-
 
 十二、测试与验收
 
