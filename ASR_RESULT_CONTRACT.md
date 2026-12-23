@@ -132,9 +132,9 @@ revision 只表示同一个识别片段内部的文本修订版本。
 
 ## 五、SpeechResult 结果契约
 
-SpeechResult 是语音识别引擎直接输出的结果。
+SpeechResult 是语音识别引擎直接输出的原始识别结果。
 
-它只表示识别引擎在当前时刻能够提供的信息。
+它只表示识别引擎在当前时刻能够提供的信息，不负责生成或推断绝对字幕时间。
 
 逻辑字段：
 
@@ -147,6 +147,10 @@ SpeechResult 是语音识别引擎直接输出的结果。
 - stability
 - isFinal
 - captureArrivalTimeUs
+- tokens
+- tokenTimestampsSeconds
+- tokenTimestampOrigin
+- tokenTimestampValidity
 
 ### 5.1 身份字段
 
@@ -204,7 +208,44 @@ captureArrivalTimeUs 表示与识别输入相关的音频采集到达时间。
 
 不得擅自改变现有字段的时间语义。
 
-### 5.5 当前数据结构约束
+### 5.5 Token 原始数据
+
+tokens 保存识别引擎提供的原始 token 文本。
+
+tokenTimestampsSeconds 保存识别引擎提供的原始 token 时间戳，单位为秒。
+
+tokenTimestampsSeconds 必须保留原始 ASR 时间语义，不得直接解释为：
+
+- elapsedRealtime。
+- 媒体播放时间。
+- 字幕绝对时间。
+- 原始音频采样位置。
+
+tokenTimestampOrigin 表示原始 token 时间戳的来源及时间语义。
+
+当前支持：
+
+- UNKNOWN：时间戳来源或语义未知。
+- UNAVAILABLE：识别引擎没有提供可用时间戳。
+- SHERPA_SEGMENT_RELATIVE：Sherpa 提供的识别片段相对时间戳。
+
+tokenTimestampValidity 表示原始 token 时间戳数组的有效性。
+
+当前支持：
+
+- UNAVAILABLE：token 和时间戳均不可用。
+- VALID：token 与时间戳数量一致，且时间戳数值有效。
+- MISSING：存在 token，但没有对应时间戳。
+- COUNT_MISMATCH：token 与时间戳数量不一致。
+- INVALID：时间戳包含非法数值或顺序异常。
+
+tokenTimestampOrigin 与 tokenTimestampValidity 必须分别管理。
+
+来源已知不代表时间戳有效；时间戳有效也不代表其绝对时间锚点已经验证。
+
+token 数据属于可选数据。缺失或无效不得导致有效英文识别文本被丢弃。
+
+### 5.6 当前数据结构约束
 
 当前 SpeechResult 构造过程必须满足以下约束：
 
@@ -217,14 +258,17 @@ captureArrivalTimeUs 表示与识别输入相关的音频采集到达时间。
 7. stability 不得为 null。
 8. captureArrivalTimeUs 不得小于 UNKNOWN_TIME_US。
 9. isFinal 必须与 stability == FINAL 保持一致。
+10. token 数组和时间戳数组必须采用防御性复制，不能允许外部修改内部数据。
+11. token 时间戳必须经过数量、数值和顺序校验。
+12. token 时间戳校验失败不得使有效英文文本失效。
 
 这些约束是当前数据结构的有效性要求，不得由后续实现随意放宽。
 
 ## 六、SpeechTimelineResult 时间轴增强结果
 
-SpeechTimelineResult 是经过时间轴映射处理后的识别结果。
+SpeechTimelineResult 是经过时间轴处理层增强后的识别结果。
 
-它由时间轴映射层结合 ASR 结果以及已经验证或明确标记为估算的音频时间信息生成。
+它由时间轴处理层结合 SpeechResult、原始音频采样映射和已经建立的时间锚点生成。
 
 逻辑字段：
 
@@ -237,23 +281,46 @@ SpeechTimelineResult 是经过时间轴映射处理后的识别结果。
 - text
 - stability
 - isFinal
+- captureArrivalTimeUs
 - startTimeUs
 - endTimeUs
 - timeQuality
 - tokens
-- tokenTimestamps
+- tokenTimestampsSeconds
 - tokenTimestampOrigin
 - tokenTimestampValidity
 
+字段语义：
+
+- 原始识别身份、文本和状态必须从 SpeechResult 保留。
+- captureArrivalTimeUs 保留原始采集到达时间，仅用于追溯和诊断。
+- startTimeUs 和 endTimeUs 表示时间轴处理层生成的字幕时间范围。
+- timeQuality 表示整体字幕时间范围的质量。
+- tokens 保留原始识别 token。
+- tokenTimestampsSeconds 保留原始 ASR 秒级 token 时间戳，不得覆盖或改写。
+- tokenTimestampOrigin 保留原始 token 时间戳来源。
+- tokenTimestampValidity 保留原始 token 时间戳有效性。
+
 SpeechTimelineResult 必须完整保留原始 SpeechResult 的：
 
-- 会话身份。
-- 识别片段身份。
-- 文本。
-- 状态。
+- sessionId。
+- generation。
+- timelineSegmentId。
+- segmentId。
 - revision。
+- text。
+- stability。
+- isFinal。
+- captureArrivalTimeUs。
+- 原始 token 数据及其来源和有效性状态。
 
-当输入来源没有提供经过验证的媒体时钟时，不得伪造媒体时间戳。
+原始 token 时间戳与时间轴映射后的时间信息属于不同数据。
+
+未来如果需要增加映射后的 token 采样位置或绝对时间，必须使用独立字段，明确单位、时间基准和映射质量，不得复用 tokenTimestampsSeconds。
+
+当输入来源没有提供经过验证的时间锚点时，不得伪造绝对时间。
+
+时间信息不可用时，必须明确标记，不得因此丢弃有效英文文本。
 
 注意：当前仓库尚未实现独立的 SpeechTimelineResult 数据类。这里定义的是目标时间轴增强结果契约，不代表该类已经存在或已经完成时间映射。
 
@@ -287,16 +354,25 @@ SpeechTimelineResult 必须完整保留原始 SpeechResult 的：
 
 Token 信息属于可选数据。
 
-如果所选 ASR 引擎能够提供 token 数据，系统应尽可能保留。
+如果所选 ASR 引擎能够提供 token 数据，系统应尽可能保留原始 token 和原始时间戳。
 
-在可用时需要跟踪：
+统一字段：
 
 - tokens
-- tokenTimestamps
+- tokenTimestampsSeconds
 - tokenTimestampOrigin
 - tokenTimestampValidity
 
-如果底层引擎不能提供 token 时间戳，必须明确表示不可用。
+tokenTimestampsSeconds 的单位为秒，表示 ASR 引擎提供的原始时间戳。
+
+不得把它直接解释为 elapsedRealtime、媒体播放时间、字幕绝对时间或音频采样位置。
+
+tokenTimestampOrigin 与 tokenTimestampValidity 必须独立管理：
+
+- Origin 描述时间戳来源及其时间语义。
+- Validity 描述原始时间戳数组的数据有效性。
+
+不得因为 token 时间戳缺失或无效而丢弃有效英文文本。
 
 不得假设 token 时间戳一定相对于：
 
@@ -305,9 +381,11 @@ Token 信息属于可选数据。
 - 播放会话开始时间。
 - 当前识别流开始时间。
 
-Sherpa-onnx v1.12.40 的 token 时间戳起点语义，以及 endpoint 重置后的时间行为，必须经过源码核实和实际验证后才能启用绝对时间转换。
+Sherpa-onnx v1.12.40 的 token 时间戳起点语义，以及 endpoint reset 后的时间行为，必须经过源码核实和实际验证后才能启用绝对时间转换。
 
 在验证完成之前，禁止直接把 token 时间戳当作绝对字幕时间。
+
+原始 token 时间戳必须始终保留。任何未来的采样位置映射或绝对时间转换，都必须产生独立的映射结果，不得修改原始数据。
 
 ## 九、识别结果与字幕记录的关联
 
@@ -406,9 +484,9 @@ SubtitleRecord.subtitleVersion 用于管理英文文本修订。
 
 ### 13.1 SpeechResult 当前实现
 
-当前仓库的 SpeechResult 已不再是早期简化结构。
+当前仓库的 SpeechResult 已经包含完整的原始 token 数据字段。
 
-当前代码已经包含以下字段：
+当前代码已经包含：
 
 - sessionId
 - generation
@@ -419,6 +497,10 @@ SubtitleRecord.subtitleVersion 用于管理英文文本修订。
 - stability
 - isFinal
 - captureArrivalTimeUs
+- tokens
+- tokenTimestampsSeconds
+- tokenTimestampOrigin
+- tokenTimestampValidity
 
 此外，为兼容旧代码，当前仍保留：
 
@@ -428,7 +510,19 @@ timestampUs 是 captureArrivalTimeUs 的兼容别名，已标记为废弃。
 
 它不能被解释为媒体播放时间。
 
-当前 SpeechResult 构造器已经执行身份、文本、版本、状态和时间范围校验，具体约束以第五节为准。
+tokenTimestampsSeconds 保存原始 ASR 秒级时间戳，不代表媒体时间或 elapsedRealtime。
+
+当前代码支持：
+
+- token 和时间戳数组的防御性复制。
+- token 与时间戳数量校验。
+- 时间戳非负和有限数值校验。
+- 时间戳非递减顺序校验。
+- 原始时间戳来源和有效性状态记录。
+
+当前 SpeechResult 构造器已经执行身份、文本、版本、状态、时间和 token 数据校验，具体约束以第五节为准。
+
+以上是当前源码实现状态，不代表 Sherpa token 时间戳的绝对时间锚点已经完成验证。
 
 ### 13.2 识别引擎当前实现
 
