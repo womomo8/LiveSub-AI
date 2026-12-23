@@ -1,48 +1,28 @@
 diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 --- a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 +++ b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
-@@ -6,11 +6,13 @@ public class OnlineRecognizerResult {
-     private final String text;
-     private final String[] tokens;
-     private final float[] timestamps;
-     private final float[] ysProbs;
+@@ -9,0 +10 @@
 +    private final float startTime;
-
+@@ -11 +12 @@
 -    public OnlineRecognizerResult(String text, String[] tokens, float[] timestamps, float[] ysProbs) {
 +    public OnlineRecognizerResult(String text, String[] tokens, float[] timestamps, float[] ysProbs, float startTime) {
-         this.text = text;
-         this.tokens = tokens;
-         this.timestamps = timestamps;
-         this.ysProbs = ysProbs;
+@@ -15,0 +17 @@
 +        this.startTime = startTime;
-     }
-
-     public String getText() {
-@@ -26,9 +28,13 @@ public class OnlineRecognizerResult {
-     public float[] getTimestamps() {
-         return timestamps;
-     }
-
-     public float[] getYsProbs() {
-         return ysProbs;
-     }
-
+@@ -32,0 +35,4 @@
 +    public float getStartTime() {
 +        return startTime;
 +    }
 +
- }
 diff --git a/sherpa-onnx/jni/online-recognizer.cc b/sherpa-onnx/jni/online-recognizer.cc
 --- a/sherpa-onnx/jni/online-recognizer.cc
 +++ b/sherpa-onnx/jni/online-recognizer.cc
-@@ -405,8 +405,8 @@
+@@ -405 +405 @@
 -  // Find the constructor: (String, String[], float[], float[])V
 +  // Find the constructor: (String, String[], float[], float[], float)V
-   jmethodID ctor = env->GetMethodID(
+@@ -407 +407 @@
 -      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[F)V");
 +      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[FF)V");
-
-@@ -434,7 +434,8 @@
+@@ -434 +434,2 @@
 -  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs);
 +  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs,
 +                               result.start_time);
