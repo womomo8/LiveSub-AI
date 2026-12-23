@@ -153,7 +153,7 @@ public final class LiveSubAudioService extends Service {
         lastSourceId = null;
 
         expectedNextSequence = 0L;
-        hasExpectedSequence = false; 
+        hasExpectedSequence = false;
 
         currentTimelineSegmentId =
                 UUID.randomUUID().toString();
@@ -463,7 +463,13 @@ public final class LiveSubAudioService extends Service {
                 }
             }
 
-            float[] samples = preprocessor.process(frame);
+            // Preserve the preprocessing mapping and submit it together
+            // with the corresponding audio samples to the ASR engine.
+            Pcm16AudioPreprocessor.ProcessedAudio processed =
+                    preprocessor.processWithMapping(
+                            frame,
+                            currentTimelineSegmentId
+                    );
 
             expectedNextSourceSampleFrameIndex =
                     frame.sourceSampleFrameIndex + frame.sampleCount;
@@ -474,7 +480,9 @@ public final class LiveSubAudioService extends Service {
             expectedNextSequence = frame.sequence + 1L;
             hasExpectedSequence = true;
 
-            if (samples.length == 0) {
+            // FIR warm-up may produce no samples. Keep waiting for
+            // valid output without submitting an empty ASR block.
+            if (processed.samples.length == 0) {
                 return;
             }
 
@@ -484,10 +492,7 @@ public final class LiveSubAudioService extends Service {
                 return;
             }
 
-            boolean accepted = engine.acceptAudio(
-                    samples,
-                    frame.timestampUs
-            );
+            boolean accepted = engine.acceptAudio(processed);
 
             if (accepted) {
                 submittedBlocks++;
