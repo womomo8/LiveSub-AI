@@ -598,6 +598,7 @@ INVALID| 时间信息不可使用
 - warmupState
 - mappingQuality
 
+
 11.4 SpeechTimelineResult
 
 - sessionId
@@ -605,7 +606,11 @@ INVALID| 时间信息不可使用
 - timelineSegmentId
 - segmentId
 - revision
+- sourceId
 - text
+- stability
+- isFinal
+- captureArrivalTimeUs
 - tokens
 - tokenTimestamps
 - tokenTimestampOrigin
@@ -613,7 +618,15 @@ INVALID| 时间信息不可使用
 - startTimeUs
 - endTimeUs
 - timeQuality
-- isFinal
+
+SpeechTimelineResult 是经过时间轴处理后的识别结果。
+
+它必须保留 SpeechResult 的原始识别身份和文本状态。
+
+startTimeUs、endTimeUs 和 token 时间信息必须遵守本文件规定的时间质量与验证规则。
+
+时间信息不可用时，必须明确标记，不得伪造时间。
+
 
 十二、测试与验收
 
