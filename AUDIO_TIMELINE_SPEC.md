@@ -477,26 +477,36 @@ Sherpa 的 token timestamps 可能存在，也可能缺失。
 
 任何情况下都不能因为时间戳不可用而丢弃有效英文文本。
 
+
 7.2 Token 数据
 
 识别结果应尽可能保留：
 
 - text。
 - tokens。
-- timestamps。
-- 时间戳有效状态。
-- 时间戳来源。
+- tokenTimestampsSeconds。
+- tokenTimestampOrigin。
+- tokenTimestampValidity。
+- token 时间锚点验证状态。
 - segmentId。
 - sessionId。
 - generation。
 - recognition revision。
 - isFinal。
 
+tokenTimestampsSeconds 的单位为秒，必须保留识别引擎提供的原始时间戳。
+
+tokenTimestampOrigin 表示原始时间戳的来源及时间语义。
+
+tokenTimestampValidity 表示原始 token 与时间戳数组的数据有效性。
+
+时间锚点验证状态独立于上述两个字段，表示原始时间戳能否可靠地映射到音频采样位置或绝对时间。
+
 如果底层 API 没有提供某个字段，必须明确标记不可用，不得伪造。
 
 7.3 时间戳锚点
 
-在固定版本 Sherpa v1.12.40 中，必须进一步核实 token timestamps 的相对时间起点。
+在固定版本 Sherpa v1.12.40 中，必须进一步核实 tokenTimestampsSeconds 的相对时间起点及其与输入音频采样位置的对应关系。
 
 在没有源码或设备测试证据之前：
 
@@ -505,14 +515,17 @@ Sherpa 的 token timestamps 可能存在，也可能缺失。
 - 不得认为它一定相对于整个 session 开始。
 - 不得认为 endpoint reset 后一定从零开始。
 - 不得直接转换为绝对字幕时间。
+- 不得仅凭时间戳数值有效，就认为时间锚点已经验证。
 
-必须把时间戳锚点状态标记为：
+时间锚点验证状态必须明确区分：
 
-- VERIFIED
-- UNVERIFIED
-- UNAVAILABLE
+- VERIFIED：对应关系已经通过源码核实和必要测试验证。
+- UNVERIFIED：时间戳存在，但其时间锚点或对应关系尚未验证。
+- UNAVAILABLE：没有可用的时间戳或无法建立对应关系。
 
-只有 VERIFIED 的时间戳才允许参与正式绝对时间换算。
+只有 VERIFIED 的时间戳，才允许参与正式绝对时间换算。
+
+时间锚点验证状态不得替代 tokenTimestampOrigin 或 tokenTimestampValidity。
 
 7.4 Token 时间范围
 
@@ -524,6 +537,7 @@ Sherpa 只提供单个时间点时：
 - 可以结合后续 token、endpoint 和音频范围推导字幕区间。
 - 推导值必须标记为估算。
 - 必须保留原始 token 时间戳。
+- 任何映射后的采样位置或绝对时间都必须使用独立字段，不得覆盖 tokenTimestampsSeconds。
 
 八、partial 与 final 识别结果
 
@@ -679,7 +693,10 @@ elapsedRealtime 单调时钟
 预处理映射本身不得把采样位置直接解释为媒体播放时间。
 
 
+
 11.4 SpeechTimelineResult
+
+逻辑字段：
 
 - sessionId
 - generation
@@ -692,20 +709,36 @@ elapsedRealtime 单调时钟
 - isFinal
 - captureArrivalTimeUs
 - tokens
-- tokenTimestamps
+- tokenTimestampsSeconds
 - tokenTimestampOrigin
 - tokenTimestampValidity
+- token 时间锚点验证状态
 - startTimeUs
 - endTimeUs
 - timeQuality
 
-SpeechTimelineResult 是经过时间轴处理后的识别结果。
+字段语义：
 
-它必须保留 SpeechResult 的原始识别身份和文本状态。
+- 原始识别身份、文本和状态必须从 SpeechResult 保留。
+- captureArrivalTimeUs 保留原始采集到达时间，仅用于追溯和诊断。
+- tokens 保留原始识别 token。
+- tokenTimestampsSeconds 保留原始 ASR 秒级时间戳，不得覆盖或改写。
+- tokenTimestampOrigin 保留原始时间戳来源及时间语义。
+- tokenTimestampValidity 保留原始 token 时间戳数组的有效性。
+- token 时间锚点验证状态独立表示原始时间戳与音频采样位置或绝对时间之间的对应关系是否已经验证。
+- startTimeUs 和 endTimeUs 表示时间轴处理层生成的字幕时间范围。
+- timeQuality 表示整体字幕时间范围的质量。
 
-startTimeUs、endTimeUs 和 token 时间信息必须遵守本文件规定的时间质量与验证规则。
+原始 token 时间戳与映射后的采样位置、绝对时间属于不同数据。
 
-时间信息不可用时，必须明确标记，不得伪造时间。
+未来如果需要增加映射后的 token 采样位置或绝对时间，必须使用独立字段，明确单位、时间基准和映射质量，不得复用 tokenTimestampsSeconds。
+
+SpeechTimelineResult 必须保留 SpeechResult 的原始识别身份、文本状态和 Token 原始数据。
+
+时间信息不可用时，必须明确标记，不得伪造时间，也不得因此丢弃有效英文文本。
+
+当前仓库尚未实现独立的 SpeechTimelineResult 数据类。本节定义的是目标时间轴增强结果契约，不代表该类已经实现或时间映射已经完成。
+
 
 
 十二、测试与验收
