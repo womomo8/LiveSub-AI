@@ -7,14 +7,16 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizerResult;
 import com.k2fsa.sherpa.onnx.OnlineStream;
 
 import java.io.File;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Streaming English ASR engine based on sherpa-onnx v1.12.40.
  *
- * All recognizer and stream operations run on one worker thread.
- * Audio input is 16kHz mono normalized float samples.
+ * All native recognizer and stream operations are owned by one worker.
+ * Input audio: 16kHz mono normalized float samples.
  */
 public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
@@ -35,13 +37,15 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private volatile boolean initialized;
     private volatile boolean closed;
 
+    private boolean initializing;
     private String acceptedSessionId;
     private long acceptedGeneration;
     private boolean acceptingAudio;
 
-    // Accessed only by the worker thread.
+    // Native objects are accessed only by the worker thread.
     private OnlineRecognizer recognizer;
     private OnlineStream stream;
+
     private String workerSessionId;
     private long workerGeneration;
     private long latestTimestampUs;
@@ -51,6 +55,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         worker = new Thread(
                 this::runWorker,
                 "LiveSub-Sherpa-ASR");
+
         worker.setDaemon(true);
         worker.start();
     }
@@ -61,30 +66,88 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     }
 
     /**
-     * Load the external model.
-     * Model loading is synchronous; recognition remains on the worker.
+     * Initialization is synchronous to the caller.
+     * Native recognizer construction happens on the worker.
      */
     @Override
-    public synchronized void initialize(File modelDirectory)
-            throws Exception {
-
-        if (closed) {
-            throw new IllegalStateException("Engine is closed");
+    public void initialize(File modelDirectory) throws Exception {
+        if (modelDirectory == null) {
+            throw new IllegalArgumentException(
+                    "Model directory is null");
         }
 
-        if (initialized) {
+        CountDownLatch completed = new CountDownLatch(1);
+        AtomicReference<Throwable> failure =
+                new AtomicReference<>();
+
+        synchronized (stateLock) {
+            if (closed) {
+                throw new IllegalStateException("Engine is closed");
+            }
+
+            if (initialized || initializing) {
+                throw new IllegalStateException(
+                        "Engine is already initialized or initializing");
+            }
+
+            initializing = true;
+
+            commands.add(new InitializeCommand(
+                    modelDirectory,
+                    completed,
+                    failure));
+        }
+
+        boolean interrupted = false;
+
+        // Do not abandon a queued initialization while the worker
+        // may still be constructing native resources.
+        while (true) {
+            try {
+                completed.await();
+                break;
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+
+        synchronized (stateLock) {
+            initializing = false;
+
+            if (closed) {
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+
+                throw new IllegalStateException(
+                        "Engine was closed during initialization");
+            }
+        }
+
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+
+        Throwable error = failure.get();
+
+        if (error != null) {
+            if (error instanceof Exception) {
+                throw (Exception) error;
+            }
+
+            if (error instanceof Error) {
+                throw (Error) error;
+            }
+
+            throw new RuntimeException(
+                    "Recognizer initialization failed",
+                    error);
+        }
+
+        if (!initialized) {
             throw new IllegalStateException(
-                    "Engine is already initialized");
+                    "Recognizer initialization did not complete");
         }
-
-        OnlineRecognizerConfig config =
-                SherpaOnnxModelConfigFactory.create(modelDirectory);
-
-        OnlineRecognizer loaded =
-                new OnlineRecognizer(null, config);
-
-        recognizer = loaded;
-        initialized = true;
     }
 
     @Override
@@ -97,12 +160,12 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     "Session ID is empty");
         }
 
-        if (!initialized || closed) {
-            throw new IllegalStateException(
-                    "Engine is not ready");
-        }
-
         synchronized (stateLock) {
+            if (closed || !initialized) {
+                throw new IllegalStateException(
+                        "Engine is not ready");
+            }
+
             acceptedSessionId = sessionId;
             acceptedGeneration = generation;
             acceptingAudio = true;
@@ -140,7 +203,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     return false;
                 }
 
-                // Copy because the caller may reuse its input buffer.
+                // The caller may reuse its input buffer.
                 float[] copy = samples.clone();
 
                 commands.add(new AudioCommand(
@@ -185,6 +248,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             acceptingAudio = false;
             acceptedSessionId = null;
 
+            // FIFO ensures already accepted audio is handled first.
             commands.add(new CloseCommand());
         }
 
@@ -206,25 +270,27 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     break;
                 }
 
-                if (command instanceof StartCommand) {
-                    handleStart((StartCommand) command);
+                if (command instanceof InitializeCommand) {
+                    handleInitialize((InitializeCommand) command);
                     continue;
                 }
 
-                if (command instanceof AudioCommand) {
-                    AudioCommand audio = (AudioCommand) command;
+                try {
+                    if (command instanceof StartCommand) {
+                        handleStart((StartCommand) command);
 
-                    try {
-                        handleAudio(audio);
-                    } finally {
+                    } else if (command instanceof AudioCommand) {
+                        handleAudio((AudioCommand) command);
+
+                    } else if (command instanceof FinishCommand) {
+                        handleFinish((FinishCommand) command);
+                    }
+                } catch (Throwable error) {
+                    reportCommandError(command, error);
+                } finally {
+                    if (command instanceof AudioCommand) {
                         audioSlots.release();
                     }
-
-                    continue;
-                }
-
-                if (command instanceof FinishCommand) {
-                    handleFinish((FinishCommand) command);
                 }
             }
         } catch (InterruptedException e) {
@@ -232,6 +298,32 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         } finally {
             releaseStream();
             releaseRecognizer();
+        }
+    }
+
+    private void handleInitialize(InitializeCommand command) {
+        try {
+            OnlineRecognizerConfig config =
+                    SherpaOnnxModelConfigFactory.create(
+                            command.modelDirectory);
+
+            OnlineRecognizer loaded =
+                    new OnlineRecognizer(null, config);
+
+            if (loaded == null) {
+                throw new IllegalStateException(
+                        "Failed to create OnlineRecognizer");
+            }
+
+            recognizer = loaded;
+            initialized = true;
+
+        } catch (Throwable error) {
+            releaseRecognizer();
+            command.failure.set(error);
+
+        } finally {
+            command.completed.countDown();
         }
     }
 
@@ -248,12 +340,14 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
 
         try {
-            stream = recognizer.createStream();
+            OnlineStream newStream = recognizer.createStream();
 
-            if (stream == null) {
+            if (newStream == null) {
                 throw new IllegalStateException(
                         "Failed to create recognition stream");
             }
+
+            stream = newStream;
 
             workerSessionId = command.sessionId;
             workerGeneration = command.generation;
@@ -262,6 +356,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
         } catch (Throwable error) {
             releaseStream();
+
             reportError(
                     command.sessionId,
                     command.generation,
@@ -288,6 +383,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             if (recognizer.isEndpoint(stream)) {
                 emitFinalResult();
+
                 recognizer.reset(stream);
                 lastPartialText = "";
             }
@@ -300,6 +396,9 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
+    /**
+     * Decode all currently ready encoder input.
+     */
     private void decodeAvailable() {
         while (recognizer.isReady(stream)) {
             recognizer.decode(stream);
@@ -334,6 +433,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             return;
         }
 
+        // Final is emitted even if its text equals the last partial.
         emitResult(
                 workerSessionId,
                 workerGeneration,
@@ -353,10 +453,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         try {
             stream.inputFinished();
 
-            // Process all remaining encoder input.
+            // Drain all input that the recognizer reports as ready
+            // after inputFinished().
             decodeAvailable();
 
-            // Emit the remaining text as a final result.
             emitFinalResult();
 
         } catch (Throwable error) {
@@ -374,4 +474,172 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             long generation) {
 
         return sessionId != null
-                && sessionId.
+                && sessionId.equals(workerSessionId)
+                && generation == workerGeneration;
+    }
+
+    private void emitResult(
+            String sessionId,
+            long generation,
+            long timestampUs,
+            String text,
+            boolean isFinal) {
+
+        Listener current = listener;
+
+        if (current == null) {
+            return;
+        }
+
+        try {
+            current.onResult(new SpeechResult(
+                    sessionId,
+                    generation,
+                    timestampUs,
+                    text,
+                    isFinal));
+        } catch (Throwable ignored) {
+            // Listener failures must not terminate the ASR worker.
+        }
+    }
+
+    private void reportError(
+            String sessionId,
+            long generation,
+            Throwable error) {
+
+        Listener current = listener;
+
+        if (current == null) {
+            return;
+        }
+
+        try {
+            current.onError(
+                    sessionId,
+                    generation,
+                    error);
+        } catch (Throwable ignored) {
+            // Error callback failures must not terminate the worker.
+        }
+    }
+
+    private void reportCommandError(
+            Command command,
+            Throwable error) {
+
+        if (command instanceof StartCommand) {
+            StartCommand c = (StartCommand) command;
+            reportError(c.sessionId, c.generation, error);
+
+        } else if (command instanceof AudioCommand) {
+            AudioCommand c = (AudioCommand) command;
+            reportError(c.sessionId, c.generation, error);
+
+        } else if (command instanceof FinishCommand) {
+            FinishCommand c = (FinishCommand) command;
+            reportError(c.sessionId, c.generation, error);
+        }
+    }
+
+    private String normalizeText(String text) {
+        if (text == null) {
+            return "";
+        }
+
+        return text.trim().replaceAll("\\s+", " ");
+    }
+
+    private void releaseStream() {
+        OnlineStream oldStream = stream;
+        stream = null;
+
+        workerSessionId = null;
+        workerGeneration = 0L;
+        latestTimestampUs = 0L;
+        lastPartialText = "";
+
+        if (oldStream != null) {
+            try {
+                oldStream.release();
+            } catch (Throwable ignored) {
+                // Continue releasing the remaining resources.
+            }
+        }
+    }
+
+    private void releaseRecognizer() {
+        OnlineRecognizer oldRecognizer = recognizer;
+        recognizer = null;
+        initialized = false;
+
+        if (oldRecognizer != null) {
+            try {
+                oldRecognizer.release();
+            } catch (Throwable ignored) {
+                // Native cleanup must not crash the worker.
+            }
+        }
+    }
+
+    private abstract static class Command {
+    }
+
+    private static final class InitializeCommand extends Command {
+        final File modelDirectory;
+        final CountDownLatch completed;
+        final AtomicReference<Throwable> failure;
+
+        InitializeCommand(
+                File modelDirectory,
+                CountDownLatch completed,
+                AtomicReference<Throwable> failure) {
+
+            this.modelDirectory = modelDirectory;
+            this.completed = completed;
+            this.failure = failure;
+        }
+    }
+
+    private static final class StartCommand extends Command {
+        final String sessionId;
+        final long generation;
+
+        StartCommand(String sessionId, long generation) {
+            this.sessionId = sessionId;
+            this.generation = generation;
+        }
+    }
+
+    private static final class AudioCommand extends Command {
+        final String sessionId;
+        final long generation;
+        final long timestampUs;
+        final float[] samples;
+
+        AudioCommand(
+                String sessionId,
+                long generation,
+                long timestampUs,
+                float[] samples) {
+
+            this.sessionId = sessionId;
+            this.generation = generation;
+            this.timestampUs = timestampUs;
+            this.samples = samples;
+        }
+    }
+
+    private static final class FinishCommand extends Command {
+        final String sessionId;
+        final long generation;
+
+        FinishCommand(String sessionId, long generation) {
+            this.sessionId = sessionId;
+            this.generation = generation;
+        }
+    }
+
+    private static final class CloseCommand extends Command {
+    }
+}
