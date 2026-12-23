@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.speech;
 
 import com.k2fsa.sherpa.onnx.OnlineRecognizer;
@@ -41,6 +42,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
     private String workerSessionId;
     private long workerGeneration;
+
+    // Supplied by the upstream audio timeline manager.
+    private String workerTimelineSegmentId;
+
     private long latestTimestampUs =
             SpeechResult.UNKNOWN_TIME_US;
 
@@ -141,10 +146,48 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
+    /**
+     * Compatibility entry point.
+     *
+     * The old interface does not provide timeline identity,
+     * so results from this entry point retain a null timeline ID.
+     */
     @Override
     public void startSession(
             String sessionId,
             long generation) {
+
+        startSessionInternal(
+                sessionId,
+                generation,
+                null);
+    }
+
+    /**
+     * Start a session with an upstream timeline identity.
+     */
+    @Override
+    public void startSession(
+            String sessionId,
+            long generation,
+            String timelineSegmentId) {
+
+        if (timelineSegmentId == null
+                || timelineSegmentId.length() == 0) {
+            throw new IllegalArgumentException(
+                    "timelineSegmentId must not be empty");
+        }
+
+        startSessionInternal(
+                sessionId,
+                generation,
+                timelineSegmentId);
+    }
+
+    private void startSessionInternal(
+            String sessionId,
+            long generation,
+            String timelineSegmentId) {
 
         if (sessionId == null || sessionId.length() == 0) {
             throw new IllegalArgumentException(
@@ -168,12 +211,40 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             commands.add(new StartCommand(
                     sessionId,
-                    generation));
+                    generation,
+                    timelineSegmentId));
         }
     }
 
+    /**
+     * Compatibility entry point.
+     *
+     * A legacy discontinuity keeps the current timeline identity.
+     */
     @Override
     public void signalDiscontinuity() {
+        enqueueDiscontinuity(null);
+    }
+
+    /**
+     * Start a new upstream timeline segment after a discontinuity.
+     */
+    @Override
+    public void signalDiscontinuity(
+            String nextTimelineSegmentId) {
+
+        if (nextTimelineSegmentId == null
+                || nextTimelineSegmentId.length() == 0) {
+            throw new IllegalArgumentException(
+                    "nextTimelineSegmentId must not be empty");
+        }
+
+        enqueueDiscontinuity(nextTimelineSegmentId);
+    }
+
+    private void enqueueDiscontinuity(
+            String nextTimelineSegmentId) {
+
         synchronized (stateLock) {
             if (closed
                     || !acceptingAudio
@@ -183,7 +254,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             commands.add(new DiscontinuityCommand(
                     acceptedSessionId,
-                    acceptedGeneration));
+                    acceptedGeneration,
+                    nextTimelineSegmentId));
         }
     }
 
@@ -368,6 +440,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             workerSessionId = command.sessionId;
             workerGeneration = command.generation;
+            workerTimelineSegmentId =
+                    command.timelineSegmentId;
 
             beginNewSegment();
 
@@ -403,8 +477,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
                 recognizer.reset(stream);
 
-                // Endpoint starts a new recognition segment,
-                // while preserving the playback session.
+                // Endpoint creates a new ASR segment only.
+                // The upstream timeline identity remains unchanged.
                 beginNewSegment();
             }
 
@@ -417,10 +491,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     }
 
     /**
-     * Finish the current recognition stream and start a fresh one.
+     * Finish the old recognition segment and start a fresh stream.
      *
-     * This is an internal segment boundary. It does not end the
-     * playback session and preserves the same session identity.
+     * The old segment is finalized using its old timeline identity.
+     * The new timeline identity is applied only after finalization.
      */
     private void handleDiscontinuity(
             DiscontinuityCommand command) {
@@ -435,6 +509,11 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         String sessionId = workerSessionId;
         long generation = workerGeneration;
 
+        String nextTimelineSegmentId =
+                command.nextTimelineSegmentId != null
+                        ? command.nextTimelineSegmentId
+                        : workerTimelineSegmentId;
+
         // Finalize as much of the old segment as possible.
         try {
             stream.inputFinished();
@@ -448,7 +527,6 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             releaseStream();
         }
 
-        // Create a new stream for audio after the gap.
         if (recognizer == null) {
             reportError(
                     sessionId,
@@ -468,9 +546,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
             stream = newStream;
 
-            // Preserve the playback session identity.
             workerSessionId = sessionId;
             workerGeneration = generation;
+            workerTimelineSegmentId =
+                    nextTimelineSegmentId;
 
             beginNewSegment();
 
@@ -515,14 +594,11 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             return;
         }
 
-        // A final result may contain a newer text revision.
-        // If its text is unchanged, retain the existing revision.
         if (!text.equals(lastPartialText)) {
             lastPartialText = text;
             currentRevision++;
         }
 
-        // A non-empty segment must have at least revision 1.
         if (currentRevision < 1L) {
             currentRevision = 1L;
         }
@@ -566,8 +642,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     /**
      * Create a new ASR recognition segment.
      *
-     * timelineSegmentId is intentionally not generated here:
-     * it must come from the upstream audio timeline.
+     * timelineSegmentId is not changed here.
+     * It belongs to the upstream audio timeline.
      */
     private void beginNewSegment() {
         currentSegmentId = UUID.randomUUID().toString();
@@ -594,7 +670,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
             current.onResult(new SpeechResult(
                     workerSessionId,
                     workerGeneration,
-                    null,
+                    workerTimelineSegmentId,
                     currentSegmentId,
                     currentRevision,
                     lastPartialText,
@@ -666,6 +742,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
         workerSessionId = null;
         workerGeneration = 0L;
+        workerTimelineSegmentId = null;
 
         currentSegmentId = null;
         currentRevision = 0L;
@@ -719,10 +796,16 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private static final class StartCommand extends Command {
         final String sessionId;
         final long generation;
+        final String timelineSegmentId;
 
-        StartCommand(String sessionId, long generation) {
+        StartCommand(
+                String sessionId,
+                long generation,
+                String timelineSegmentId) {
+
             this.sessionId = sessionId;
             this.generation = generation;
+            this.timelineSegmentId = timelineSegmentId;
         }
     }
 
@@ -748,13 +831,17 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private static final class DiscontinuityCommand extends Command {
         final String sessionId;
         final long generation;
+        final String nextTimelineSegmentId;
 
         DiscontinuityCommand(
                 String sessionId,
-                long generation) {
+                long generation,
+                String nextTimelineSegmentId) {
 
             this.sessionId = sessionId;
             this.generation = generation;
+            this.nextTimelineSegmentId =
+                    nextTimelineSegmentId;
         }
     }
 
