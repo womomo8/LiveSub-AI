@@ -158,8 +158,8 @@ public final class Pcm16AudioPreprocessor {
                     "Expected PCM16 input");
         }
 
-        if (frame.sampleCount < 0
-                || frame.pcm16.length != frame.sampleCount * INPUT_CHANNELS) {
+        if (frame.sampleCount <= 0
+                || (long) frame.sampleCount * INPUT_CHANNELS != frame.pcm16.length) {
             throw new IllegalArgumentException(
                     "PCM length does not match sampleCount");
         }
