@@ -22,6 +22,8 @@ import com.womomo8.livesub.speech.Pcm16AudioPreprocessor;
 import com.womomo8.livesub.speech.SherpaOnnxStreamingEngine;
 import com.womomo8.livesub.speech.SpeechEngine;
 import com.womomo8.livesub.speech.SpeechResult;
+import com.womomo8.livesub.subtitle.SubtitleRecord;
+import com.womomo8.livesub.subtitle.SubtitleRecordManager;
 
 import java.io.File;
 import java.util.UUID;
@@ -45,6 +47,9 @@ public final class LiveSubAudioService extends Service {
             new BoundedAudioFrameQueue(24);
 
     private final SessionManager sessions = new SessionManager();
+    private final SubtitleRecordManager subtitleRecords =
+            new SubtitleRecordManager();
+
     private final Handler main =
             new Handler(Looper.getMainLooper());
 
@@ -134,6 +139,12 @@ public final class LiveSubAudioService extends Service {
         AudioSession session = sessions.begin();
         activeSession = session;
 
+        // Activate subtitle collection for this exact session.
+        subtitleRecords.setActiveSession(
+                session.sessionId,
+                session.generation
+        );
+
         Thread initializer = new Thread(
                 () -> initializeAndStart(session),
                 "LiveSub-ASR-Init"
@@ -178,16 +189,29 @@ public final class LiveSubAudioService extends Service {
                     return;
                 }
 
+                // Validate and store the ASR result as a subtitle record.
+                SubtitleRecord record =
+                        subtitleRecords.acceptResult(result);
+
+                if (record == null) {
+                    Log.d(TAG,
+                            "ASR result rejected by subtitle manager: "
+                                    + "segment=" + result.segmentId
+                                    + " revision=" + result.revision);
+                    return;
+                }
+
                 Log.i(TAG,
-                        (result.isFinal ? "ASR_FINAL: " : "ASR_PARTIAL: ")
-                                + "timeline="
-                                + result.timelineSegmentId
-                                + " segment="
-                                + result.segmentId
-                                + " revision="
-                                + result.revision
-                                + " text="
-                                + result.text);
+                        (result.isFinal
+                                ? "SUBTITLE_FINAL: "
+                                : "SUBTITLE_UPDATE: ")
+                                + "subtitleId=" + record.subtitleId
+                                + " version=" + record.subtitleVersion
+                                + " status=" + record.englishStatus
+                                + " timeline=" + result.timelineSegmentId
+                                + " segment=" + result.segmentId
+                                + " revision=" + result.revision
+                                + " text=" + record.englishText);
             }
 
             @Override
@@ -565,7 +589,24 @@ public final class LiveSubAudioService extends Service {
         }
     }
 
+    /**
+     * Clear only the active-session marker.
+     * Previously collected subtitle records are preserved.
+     */
+    private void clearActiveSubtitleSession() {
+        AudioSession session = activeSession;
+
+        if (session != null) {
+            subtitleRecords.clearActiveSession(
+                    session.sessionId,
+                    session.generation
+            );
+        }
+    }
+
     private void finishWithoutInput() {
+        clearActiveSubtitleSession();
+
         sessions.end();
         activeSession = null;
 
@@ -578,6 +619,8 @@ public final class LiveSubAudioService extends Service {
     }
 
     private void finishSessionAndStopService() {
+        clearActiveSubtitleSession();
+
         sessions.end();
         activeSession = null;
 
