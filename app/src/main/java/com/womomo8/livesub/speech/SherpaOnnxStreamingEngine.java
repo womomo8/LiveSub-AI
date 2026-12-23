@@ -58,6 +58,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private String[] latestTokens = new String[0];
     private float[] latestTokenTimestampsSeconds = new float[0];
 
+    // 当前识别段在 ASR 音频流中的原始累计起点，单位秒。
+    private float latestAsrSegmentStartTimeSeconds =
+            SpeechResult.UNKNOWN_TIME_SECONDS;
+
     public SherpaOnnxStreamingEngine() {
         worker = new Thread(
                 this::runWorker,
@@ -733,6 +737,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         if (result == null) {
             latestTokens = new String[0];
             latestTokenTimestampsSeconds = new float[0];
+            latestAsrSegmentStartTimeSeconds =
+                    SpeechResult.UNKNOWN_TIME_SECONDS;
             return;
         }
 
@@ -746,6 +752,9 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         latestTokenTimestampsSeconds = timestamps == null
                 ? new float[0]
                 : timestamps.clone();
+
+        latestAsrSegmentStartTimeSeconds =
+                result.getStartTime();
     }
 
     private void emitFinalResult() {
@@ -812,6 +821,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
 
         latestTokens = new String[0];
         latestTokenTimestampsSeconds = new float[0];
+        latestAsrSegmentStartTimeSeconds =
+                SpeechResult.UNKNOWN_TIME_SECONDS;
 
         latestTimestampUs =
                 SpeechResult.UNKNOWN_TIME_US;
@@ -845,6 +856,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     stability,
                     stability == SpeechResult.Stability.FINAL,
                     latestTimestampUs,
+                    latestAsrSegmentStartTimeSeconds,
                     latestTokens,
                     latestTokenTimestampsSeconds,
                     origin));
@@ -907,20 +919,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         return text.trim().replaceAll("\\s+", " ");
     }
 
-    private void releaseStream() {
-        OnlineStream oldStream = stream;
-        stream = null;
-
-        workerSessionId = null;
-        workerGeneration = 0L;
-        workerTimelineSegmentId = null;
-
-        currentSegmentId = null;
-        currentRevision = 0L;
-        lastPartialText = "";
-
         latestTokens = new String[0];
         latestTokenTimestampsSeconds = new float[0];
+        latestAsrSegmentStartTimeSeconds =
+                SpeechResult.UNKNOWN_TIME_SECONDS;
 
         latestTimestampUs =
                 SpeechResult.UNKNOWN_TIME_US;
