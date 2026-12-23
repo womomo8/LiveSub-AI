@@ -35,5 +35,6 @@ android {
 }
 
 dependencies {
-    implementation 'com.github.k2-fsa:sherpa-onnx:v1.12.40'
+    // Sherpa-ONNX Java API 和 ARM32 原生库由
+    // tools/sherpa-extension/build-sherpa-extension.sh 构建并提供。
 }
