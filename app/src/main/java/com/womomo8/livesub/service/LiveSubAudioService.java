@@ -260,6 +260,10 @@ public final class LiveSubAudioService extends Service {
                             currentTimelineSegmentId
                     );
 
+                    // Mark the input pipeline active before the
+                    // consumer thread starts, preventing early exit.
+                    inputStopped = false;
+
                     Thread consumer = new Thread(
                             this::drainFrames,
                             "LiveSub-ASR-Audio"
@@ -286,7 +290,6 @@ public final class LiveSubAudioService extends Service {
                     inputStopped = true;
                 } else {
                     input = createdInput;
-                    inputStopped = false;
                 }
             }
 
