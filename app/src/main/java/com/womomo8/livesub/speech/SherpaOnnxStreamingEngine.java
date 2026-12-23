@@ -35,7 +35,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private long acceptedGeneration;
     private boolean acceptingAudio;
 
-    // Native objects belong exclusively to the worker.
+    // Native objects are accessed only by the worker thread.
     private OnlineRecognizer recognizer;
     private OnlineStream stream;
 
@@ -277,24 +277,31 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 try {
                     if (command instanceof StartCommand) {
                         handleStart((StartCommand) command);
+
                     } else if (command instanceof AudioCommand) {
                         handleAudio((AudioCommand) command);
+
                     } else if (command instanceof DiscontinuityCommand) {
                         handleDiscontinuity(
                                 (DiscontinuityCommand) command);
+
                     } else if (command instanceof FinishCommand) {
                         handleFinish((FinishCommand) command);
                     }
+
                 } catch (Throwable error) {
                     reportCommandError(command, error);
+
                 } finally {
                     if (command instanceof AudioCommand) {
                         audioSlots.release();
                     }
                 }
             }
+
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+
         } finally {
             releaseStream();
             releaseRecognizer();
@@ -307,20 +314,16 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     SherpaOnnxModelConfigFactory.create(
                             command.modelDirectory);
 
-            OnlineRecognizer loaded =
-                    new OnlineRecognizer(null, config);
+            // sherpa-onnx v1.12.40 constructor:
+            // OnlineRecognizer(OnlineRecognizerConfig config)
+            recognizer = new OnlineRecognizer(config);
 
-            if (loaded == null) {
-                throw new IllegalStateException(
-                        "Failed to create OnlineRecognizer");
-            }
-
-            recognizer = loaded;
             initialized = true;
 
         } catch (Throwable error) {
             releaseRecognizer();
             command.failure.set(error);
+
         } finally {
             command.completed.countDown();
         }
@@ -339,7 +342,8 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
 
         try {
-            OnlineStream newStream = recognizer.createStream("");
+            // sherpa-onnx v1.12.40 exposes createStream() without arguments.
+            OnlineStream newStream = recognizer.createStream();
 
             if (newStream == null) {
                 throw new IllegalStateException(
@@ -437,7 +441,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
 
         try {
-            OnlineStream newStream = recognizer.createStream("");
+            OnlineStream newStream = recognizer.createStream();
 
             if (newStream == null) {
                 throw new IllegalStateException(
@@ -522,6 +526,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     command.sessionId,
                     command.generation,
                     error);
+
         } finally {
             releaseStream();
         }
@@ -556,6 +561,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     timestampUs,
                     text,
                     isFinal));
+
         } catch (Throwable ignored) {
             // Listener failure must not terminate the worker.
         }
@@ -577,6 +583,7 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                     sessionId,
                     generation,
                     error);
+
         } catch (Throwable ignored) {
             // Error callback failure must not terminate the worker.
         }
