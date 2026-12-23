@@ -427,6 +427,8 @@ public final class LiveSubAudioService extends Service {
             // the new segment. This also applies when preprocessing
             // produces zero samples during FIR warm-up.
             if (discontinuity) {
+                preprocessor.signalDiscontinuity();
+
                 if (engine != null) {
                     // Generate the new identity in the audio timeline
                     // manager and enqueue it before the next audio block.
