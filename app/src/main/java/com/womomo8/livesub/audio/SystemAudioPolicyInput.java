@@ -27,7 +27,9 @@ public final class SystemAudioPolicyInput implements AudioInput {
     private volatile Thread worker;
     private volatile Listener listener;
     private volatile AudioSession session;
+
     private long sequence;
+    private long nextSourceSampleFrameIndex;
 
     public SystemAudioPolicyInput(Context context) {
         this.context = context.getApplicationContext();
@@ -41,6 +43,7 @@ public final class SystemAudioPolicyInput implements AudioInput {
         session = newSession;
         listener = newListener;
         sequence = 0L;
+        nextSourceSampleFrameIndex = 0L;
 
         Object createdPolicy = null;
         AudioRecord createdRecord = null;
@@ -133,18 +136,42 @@ public final class SystemAudioPolicyInput implements AudioInput {
                 if (active == null) break;
                 int count = active.read(buffer, 0, buffer.length, AudioRecord.READ_NON_BLOCKING);
                 if (count > 0) {
+                    if ((count % 2) != 0) {
+                        throw new IllegalStateException(
+                                "Incomplete stereo PCM sample frame: " + count);
+                    }
+
                     short[] pcm = Arrays.copyOf(buffer, count);
+                    int sampleCount = count / 2;
+                    long sourceSampleFrameIndex = nextSourceSampleFrameIndex;
+
                     Listener target = listener;
                     AudioSession activeSession = session;
                     if (target != null && activeSession != null) {
                         target.onFrame(new AudioFrame(
-                                activeSession.sessionId, activeSession.generation, "system-audio",
-                                sequence++, SystemClock.elapsedRealtimeNanos() / 1000L,
-                                SAMPLE_RATE, 2, AudioFormat.ENCODING_PCM_16BIT, pcm));
+                                activeSession.sessionId,
+                                activeSession.generation,
+                                "system-audio",
+                                sequence++,
+                                SystemClock.elapsedRealtimeNanos() / 1000L,
+                                SAMPLE_RATE,
+                                2,
+                                AudioFormat.ENCODING_PCM_16BIT,
+                                pcm,
+                                sampleCount,
+                                sourceSampleFrameIndex,
+                                false
+                        ));
                     }
+
+                    nextSourceSampleFrameIndex += sampleCount;
+
                 } else if (count == 0) {
                     try { Thread.sleep(10L); }
-                    catch (InterruptedException stop) { Thread.currentThread().interrupt(); break; }
+                    catch (InterruptedException stop) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
                 } else if (running.get()) {
                     throw new IllegalStateException("AudioRecord.read error: " + count);
                 }
