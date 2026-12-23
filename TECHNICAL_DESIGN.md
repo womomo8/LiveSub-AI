@@ -658,7 +658,7 @@ SpeechTimelineResult
  ├── tokenTimestampsSeconds
  ├── tokenTimestampOrigin
  ├── tokenTimestampValidity
- ├── token 时间锚点验证状态
+ ├── tokenTimestampAnchorStatus
  ├── startTimeUs
  ├── endTimeUs
  └── timeQuality
@@ -671,9 +671,19 @@ SpeechTimelineResult
 - tokenTimestampsSeconds 保留原始 ASR 秒级时间戳，不得覆盖或改写。
 - tokenTimestampOrigin 保留原始时间戳来源及时间语义。
 - tokenTimestampValidity 保留原始时间戳数组的有效性。
-- token 时间锚点验证状态独立表示原始时间戳与音频采样位置或绝对时间之间的对应关系是否已经验证。
+- tokenTimestampAnchorStatus 独立表示原始时间戳与音频采样位置或绝对时间之间的对应关系是否已经验证。
 - startTimeUs 和 endTimeUs 表示时间轴处理层生成的字幕时间范围。
 - timeQuality 表示整体字幕时间范围的质量。
+
+tokenTimestampAnchorStatus 使用以下状态：
+
+- VERIFIED：对应关系已经通过源码核实和必要测试验证。
+- UNVERIFIED：时间戳存在，但其时间锚点或对应关系尚未验证。
+- UNAVAILABLE：没有可用的时间戳或无法建立对应关系。
+
+tokenTimestampAnchorStatus 只属于 SpeechTimelineResult，不属于 SpeechResult 原始识别字段。
+
+tokenTimestampAnchorStatus、tokenTimestampOrigin 和 tokenTimestampValidity 必须分别管理，三者不能互相替代。
 
 原始 token 时间戳与映射后的采样位置、绝对时间属于不同数据。
 
