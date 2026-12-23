@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.speech;
 
 import java.util.Arrays;
@@ -15,6 +16,9 @@ import java.util.Arrays;
 public final class SpeechTimelineResult {
 
     public static final long UNKNOWN_TIME_US = -1L;
+
+    public static final float UNKNOWN_TIME_SECONDS =
+            SpeechResult.UNKNOWN_TIME_SECONDS;
 
     /**
      * 整体字幕时间范围的质量。
@@ -54,6 +58,10 @@ public final class SpeechTimelineResult {
 
     // 原始采集到达时间，仅用于追溯和诊断
     public final long captureArrivalTimeUs;
+
+    // 原始 ASR 识别片段在 ASR 音频流中的累计起点，单位秒
+    // 原样保留 SpeechResult 的值；未知时保持 UNKNOWN_TIME_SECONDS
+    public final float asrSegmentStartTimeSeconds;
 
     // 时间轴处理层生成的字幕时间范围
     public final long startTimeUs;
@@ -134,6 +142,10 @@ public final class SpeechTimelineResult {
 
         this.captureArrivalTimeUs =
                 sourceResult.captureArrivalTimeUs;
+
+        // 原样保留 ASR 片段起点，不在时间轴层重新推算
+        this.asrSegmentStartTimeSeconds =
+                sourceResult.asrSegmentStartTimeSeconds;
 
         // 保存独立的时间轴增强结果
         this.startTimeUs = startTimeUs;
