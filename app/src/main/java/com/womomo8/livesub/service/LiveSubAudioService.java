@@ -178,32 +178,51 @@ public final class LiveSubAudioService extends Service {
 
             engine.initialize(modelDirectory);
 
-            if (stopRequested) {
+            // Serialize the stop decision with ACTION_STOP.
+            boolean consumerStarted = false;
+
+            synchronized (this) {
+                if (!stopRequested) {
+                    engine.startSession(
+                            session.sessionId,
+                            session.generation
+                    );
+
+                    preprocessor.reset();
+
+                    Thread consumer = new Thread(
+                            this::drainFrames,
+                            "LiveSub-ASR-Audio"
+                    );
+
+                    drainThread = consumer;
+                    consumer.start();
+                    consumerStarted = true;
+                }
+            }
+
+            if (!consumerStarted) {
                 closeEngine();
                 finishWithoutInput();
                 return;
             }
 
-            engine.startSession(
-                    session.sessionId,
-                    session.generation
-            );
-
-            preprocessor.reset();
-
-            Thread consumer = new Thread(
-                    this::drainFrames,
-                    "LiveSub-ASR-Audio"
-            );
-
-            drainThread = consumer;
-            consumer.start();
-
             SystemAudioPolicyInput createdInput =
                     new SystemAudioPolicyInput(this);
 
-            input = createdInput;
-            inputStopped = false;
+            // Publish input and stop state atomically.
+            synchronized (this) {
+                if (stopRequested) {
+                    inputStopped = true;
+                } else {
+                    input = createdInput;
+                    inputStopped = false;
+                }
+            }
+
+            if (stopRequested) {
+                return;
+            }
 
             createdInput.start(session, new AudioInput.Listener() {
                 @Override
@@ -231,6 +250,13 @@ public final class LiveSubAudioService extends Service {
                     inputStopped = true;
                 }
             });
+
+            // STOP may have arrived while AudioPolicy/AudioRecord
+            // resources were being created. Stop again after start().
+            if (stopRequested) {
+                createdInput.stop();
+                return;
+            }
 
             updateNotification(
                     "英文识别运行中；等待系统播放声音"
@@ -265,12 +291,11 @@ public final class LiveSubAudioService extends Service {
             Thread consumer = drainThread;
 
             if (consumer == null) {
-                // No consumer exists, so no queued audio needs draining.
                 closeEngine();
                 finishWithoutInput();
             }
 
-            // If the consumer exists, it owns the remaining shutdown:
+            // If the consumer exists, it owns shutdown:
             // drain queued frames -> finishSession -> closeEngine.
         } finally {
             initializationThread = null;
@@ -317,7 +342,6 @@ public final class LiveSubAudioService extends Service {
             }
         }
 
-        // finishSession is queued before close, preserving worker order.
         closeEngine();
 
         Log.i(TAG,
