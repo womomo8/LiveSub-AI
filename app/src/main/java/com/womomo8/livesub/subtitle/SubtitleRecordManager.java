@@ -436,4 +436,92 @@ public final class SubtitleRecordManager {
     /**
      * 一个 ASR 识别片段的完整身份。
      *
-     *
+     * timelineSegmentId 不属于这里的身份键，
+     * 不能代替 segmentId。
+     */
+    private static final class SegmentKey {
+
+        private final String sessionId;
+        private final long generation;
+        private final String segmentId;
+
+        SegmentKey(
+                String sessionId,
+                long generation,
+                String segmentId) {
+
+            if (sessionId == null
+                    || sessionId.length() == 0
+                    || segmentId == null
+                    || segmentId.length() == 0) {
+                throw new IllegalArgumentException(
+                        "Invalid segment identity"
+                );
+            }
+
+            this.sessionId = sessionId;
+            this.generation = generation;
+            this.segmentId = segmentId;
+        }
+
+        @Override
+        public boolean equals(Object object) {
+
+            if (this == object) {
+                return true;
+            }
+
+            if (!(object instanceof SegmentKey)) {
+                return false;
+            }
+
+            SegmentKey other = (SegmentKey) object;
+
+            return generation == other.generation
+                    && sessionId.equals(other.sessionId)
+                    && segmentId.equals(other.segmentId);
+        }
+
+        @Override
+        public int hashCode() {
+
+            int result = sessionId.hashCode();
+
+            result = 31 * result
+                    + (int) (generation ^ (generation >>> 32));
+
+            result = 31 * result + segmentId.hashCode();
+
+            return result;
+        }
+    }
+
+    /**
+     * 保存一个识别片段的最新处理状态。
+     */
+    private static final class SegmentState {
+
+        private final String subtitleId;
+
+        private long lastRevision;
+        private String lastText;
+
+        private SubtitleRecord.EnglishStatus lastStatus;
+
+        private boolean finalized;
+
+        SegmentState(
+                String subtitleId,
+                long lastRevision,
+                String lastText,
+                SubtitleRecord.EnglishStatus lastStatus,
+                boolean finalized) {
+
+            this.subtitleId = subtitleId;
+            this.lastRevision = lastRevision;
+            this.lastText = lastText;
+            this.lastStatus = lastStatus;
+            this.finalized = finalized;
+        }
+    }
+}
