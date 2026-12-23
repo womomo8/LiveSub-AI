@@ -11,6 +11,9 @@ import java.util.Arrays;
  *
  * Token timestamps are raw ASR timestamps.
  * They must not be treated as absolute media time.
+ *
+ * asrSegmentStartTimeSeconds is the original ASR segment start time.
+ * It must not be treated as elapsedRealtime or absolute media time.
  */
 public final class SpeechResult {
 
@@ -41,6 +44,11 @@ public final class SpeechResult {
     }
 
     public static final long UNKNOWN_TIME_US = -1L;
+
+    /**
+     * 未知 ASR 识别片段起点，单位为秒。
+     */
+    public static final float UNKNOWN_TIME_SECONDS = -1.0f;
 
     public final String sessionId;
     public final long generation;
@@ -78,6 +86,14 @@ public final class SpeechResult {
     @Deprecated
     public final long timestampUs;
 
+    /**
+     * ASR segment start time in the ASR stream, in seconds.
+     *
+     * UNKNOWN_TIME_SECONDS means unavailable.
+     * This is not elapsedRealtime or absolute media time.
+     */
+    public final float asrSegmentStartTimeSeconds;
+
     private final String[] tokens;
     private final float[] tokenTimestampsSeconds;
 
@@ -87,7 +103,7 @@ public final class SpeechResult {
     /**
      * 兼容旧构造方式。
      *
-     * 旧调用没有提供 token 信息。
+     * 旧调用没有提供 token 信息和 ASR 片段起点。
      */
     public SpeechResult(
             String sessionId,
@@ -110,6 +126,7 @@ public final class SpeechResult {
                 stability,
                 isFinal,
                 captureArrivalTimeUs,
+                UNKNOWN_TIME_SECONDS,
                 null,
                 null,
                 TokenTimestampOrigin.UNAVAILABLE
@@ -117,10 +134,9 @@ public final class SpeechResult {
     }
 
     /**
-     * 创建包含原始 token 信息的识别结果。
+     * 兼容旧的完整 token 构造方式。
      *
-     * tokenTimestampsSeconds 是 ASR 原始时间戳，
-     * 不代表媒体时间或 elapsedRealtime。
+     * 旧调用没有提供 ASR 片段起点，因此使用未知值。
      */
     public SpeechResult(
             String sessionId,
@@ -132,6 +148,46 @@ public final class SpeechResult {
             Stability stability,
             boolean isFinal,
             long captureArrivalTimeUs,
+            String[] tokens,
+            float[] tokenTimestampsSeconds,
+            TokenTimestampOrigin tokenTimestampOrigin) {
+
+        this(
+                sessionId,
+                generation,
+                timelineSegmentId,
+                segmentId,
+                revision,
+                text,
+                stability,
+                isFinal,
+                captureArrivalTimeUs,
+                UNKNOWN_TIME_SECONDS,
+                tokens,
+                tokenTimestampsSeconds,
+                tokenTimestampOrigin
+        );
+    }
+
+    /**
+     * 创建包含 ASR 片段起点和原始 token 信息的识别结果。
+     *
+     * asrSegmentStartTimeSeconds 是 ASR 原始片段起点，单位为秒。
+     * tokenTimestampsSeconds 是 ASR 原始 token 时间戳。
+     *
+     * 两者均不代表媒体绝对时间或 elapsedRealtime。
+     */
+    public SpeechResult(
+            String sessionId,
+            long generation,
+            String timelineSegmentId,
+            String segmentId,
+            long revision,
+            String text,
+            Stability stability,
+            boolean isFinal,
+            long captureArrivalTimeUs,
+            float asrSegmentStartTimeSeconds,
             String[] tokens,
             float[] tokenTimestampsSeconds,
             TokenTimestampOrigin tokenTimestampOrigin) {
@@ -171,6 +227,13 @@ public final class SpeechResult {
                     "captureArrivalTimeUs");
         }
 
+        if (Float.isNaN(asrSegmentStartTimeSeconds)
+                || Float.isInfinite(asrSegmentStartTimeSeconds)
+                || asrSegmentStartTimeSeconds < UNKNOWN_TIME_SECONDS) {
+            throw new IllegalArgumentException(
+                    "asrSegmentStartTimeSeconds");
+        }
+
         boolean expectedFinal = stability == Stability.FINAL;
 
         if (isFinal != expectedFinal) {
@@ -187,8 +250,10 @@ public final class SpeechResult {
         this.stability = stability;
         this.isFinal = isFinal;
         this.captureArrivalTimeUs = captureArrivalTimeUs;
-
         this.timestampUs = captureArrivalTimeUs;
+
+        this.asrSegmentStartTimeSeconds =
+                asrSegmentStartTimeSeconds;
 
         this.tokens = tokens == null
                 ? new String[0]
@@ -237,6 +302,14 @@ public final class SpeechResult {
     public boolean hasValidTokenTimestamps() {
         return tokenTimestampValidity
                 == TokenTimestampValidity.VALID;
+    }
+
+    /**
+     * 当前 ASR 片段起点是否可用。
+     */
+    public boolean hasValidAsrSegmentStartTime() {
+        return asrSegmentStartTimeSeconds
+                != UNKNOWN_TIME_SECONDS;
     }
 
     private static TokenTimestampValidity validateTokenTimestamps(
