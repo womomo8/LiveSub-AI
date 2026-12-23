@@ -221,6 +221,7 @@ public final class LiveSubAudioService extends Service {
             }
 
             if (stopRequested) {
+                inputStopped = true;
                 return;
             }
 
