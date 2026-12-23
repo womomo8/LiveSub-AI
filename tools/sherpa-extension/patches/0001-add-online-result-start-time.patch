@@ -1,7 +1,8 @@
 diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 --- a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 +++ b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
-@@ -7,13 +7,16 @@ public class OnlineRecognizerResult {
+@@ -6,11 +6,13 @@ public class OnlineRecognizerResult {
+     private final String text;
      private final String[] tokens;
      private final float[] timestamps;
      private final float[] ysProbs;
@@ -17,8 +18,11 @@ diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineReco
      }
 
      public String getText() {
-         return text;
-@@ -29,5 +32,9 @@ public class OnlineRecognizerResult {
+@@ -26,9 +28,13 @@ public class OnlineRecognizerResult {
+     public float[] getTimestamps() {
+         return timestamps;
+     }
+
      public float[] getYsProbs() {
          return ysProbs;
      }
@@ -31,12 +35,14 @@ diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineReco
 diff --git a/sherpa-onnx/jni/online-recognizer.cc b/sherpa-onnx/jni/online-recognizer.cc
 --- a/sherpa-onnx/jni/online-recognizer.cc
 +++ b/sherpa-onnx/jni/online-recognizer.cc
-@@ -1,3 +1,3 @@
-@@
+@@ -405,8 +405,8 @@
+-  // Find the constructor: (String, String[], float[], float[])V
++  // Find the constructor: (String, String[], float[], float[], float)V
    jmethodID ctor = env->GetMethodID(
 -      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[F)V");
 +      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[FF)V");
-@@
+
+@@ -434,7 +434,8 @@
 -  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs);
 +  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs,
 +                               result.start_time);
