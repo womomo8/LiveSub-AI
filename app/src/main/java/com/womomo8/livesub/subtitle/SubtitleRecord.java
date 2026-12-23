@@ -11,9 +11,6 @@ import java.util.UUID;
  */
 public final class SubtitleRecord {
 
-    /**
-     * English subtitle processing state.
-     */
     public enum EnglishStatus {
         EMPTY,
         PARTIAL,
@@ -22,9 +19,6 @@ public final class SubtitleRecord {
         ERROR
     }
 
-    /**
-     * Chinese translation processing state.
-     */
     public enum ChineseStatus {
         NOT_REQUESTED,
         QUEUED,
@@ -34,10 +28,6 @@ public final class SubtitleRecord {
         CANCELLED
     }
 
-    /**
-     * -1 means that the corresponding timeline position
-     * has not been determined yet.
-     */
     public static final long UNKNOWN_TIME_US = -1L;
 
     public final String subtitleId;
@@ -128,12 +118,6 @@ public final class SubtitleRecord {
         this.updatedAt = updatedAt;
     }
 
-    /**
-     * Creates a new English subtitle record.
-     *
-     * Timeline positions remain unknown until a reliable
-     * media/audio clock mapping is available.
-     */
     public static SubtitleRecord create(
             String sessionId,
             long generation,
@@ -161,10 +145,11 @@ public final class SubtitleRecord {
     }
 
     /**
-     * Creates a revised English subtitle.
+     * Updates English text and status.
      *
-     * A new English revision invalidates any translation
-     * produced for the previous version.
+     * Only an actual English text change increments the version
+     * and invalidates the previous Chinese translation.
+     * A status-only change preserves the translation.
      */
     public SubtitleRecord withEnglish(
             String newEnglishText,
@@ -174,8 +159,10 @@ public final class SubtitleRecord {
             throw new IllegalArgumentException("Invalid English update");
         }
 
-        if (englishText.equals(newEnglishText)
-                && englishStatus == newStatus) {
+        boolean textChanged = !englishText.equals(newEnglishText);
+        boolean statusChanged = englishStatus != newStatus;
+
+        if (!textChanged && !statusChanged) {
             return this;
         }
 
@@ -187,20 +174,19 @@ public final class SubtitleRecord {
                 startTimeUs,
                 endTimeUs,
                 newEnglishText,
-                null,
+                textChanged ? null : chineseText,
                 newStatus,
-                ChineseStatus.NOT_REQUESTED,
-                subtitleVersion + 1L,
+                textChanged
+                        ? ChineseStatus.NOT_REQUESTED
+                        : chineseStatus,
+                textChanged
+                        ? subtitleVersion + 1L
+                        : subtitleVersion,
                 createdAt,
                 System.currentTimeMillis()
         );
     }
 
-    /**
-     * Updates the Chinese translation for the current
-     * English version. Translation updates do not change
-     * subtitleVersion.
-     */
     public SubtitleRecord withChinese(
             String newChineseText,
             ChineseStatus newStatus) {
@@ -233,10 +219,6 @@ public final class SubtitleRecord {
         );
     }
 
-    /**
-     * Updates the known timeline range without changing
-     * either language's text or version.
-     */
     public SubtitleRecord withTimeline(
             long newStartTimeUs,
             long newEndTimeUs) {
