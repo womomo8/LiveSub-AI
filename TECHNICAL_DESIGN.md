@@ -511,88 +511,265 @@ SEEK 是当前会话内的时间位置变化。
 
 八、英文语音识别接口
 
-8.1 SpeechEngine
+8.1 SpeechEngine 统一接口
 
-识别引擎通过统一接口接入。
+所有语音识别引擎必须通过统一的 SpeechEngine 接口接入。
 
-逻辑定义：
+SpeechEngine 负责：
 
-interface SpeechEngine {
-    void initialize(SpeechConfig config);
+- 接收经过预处理的音频。
+- 管理识别会话。
+- 管理连续识别片段。
+- 输出 PARTIAL、STABLE 和 FINAL 识别结果。
+- 维护识别文本 revision。
+- 正确处理音频不连续。
+- 隔离不同 sessionId 和 generation 的识别结果。
 
-    void startSession(AudioSession session);
+识别引擎不得直接操作字幕窗口，也不得直接承担字幕显示调度职责。
 
-    void acceptAudio(AudioFrame frame);
+各识别引擎可以使用不同的底层 API，但对外输出必须遵守 ASR_RESULT_CONTRACT.md。
 
-    void stopSession();
+8.2 识别结果数据结构
 
-    void release();
+SpeechResult 是识别引擎输出的基础结果。
 
-    SpeechEngineState getState();
-}
-
-识别引擎不得直接操作字幕窗口。
-
-8.2 识别结果
-
-逻辑结构：
+逻辑字段：
 
 SpeechResult
  ├── sessionId
  ├── generation
- ├── resultId
- ├── startTimeUs
- ├── endTimeUs
+ ├── timelineSegmentId
+ ├── segmentId
+ ├── revision
  ├── text
  ├── stability
  ├── isFinal
- └── revision
+ └── captureArrivalTimeUs
 
-8.3 临时识别结果
+字段定义：
 
-ASR 可能连续更新尚未完成的句子。
+- sessionId：播放会话标识。
+- generation：播放会话代次。
+- timelineSegmentId：连续音频时间段标识。
+- segmentId：连续 ASR 识别片段标识。
+- revision：当前识别片段的文本修订版本。
+- text：当前识别文本。
+- stability：识别结果状态。
+- isFinal：是否已经完成当前识别片段。
+- captureArrivalTimeUs：音频采集到达时间。
 
-系统必须区分：
+timelineSegmentId 尚不可用时，必须明确表示不可用，不得伪造时间段身份。
 
-- PARTIAL：临时结果。
-- STABLE：稳定结果。
-- FINAL：已完成结果。
+captureArrivalTimeUs 只能表示音频采集到达时间，不得将其直接当作媒体播放时间或字幕绝对时间。
 
-临时结果可以更新显示，但不能无限生成新的字幕记录。
+SpeechResult 的完整字段规则以 ASR_RESULT_CONTRACT.md 为准。
 
-稳定结果应当进入正式字幕记录流程。
+8.3 识别结果生命周期
 
-8.4 英文字幕生成顺序
+系统必须区分三种识别状态：
 
-严格遵循：
+- PARTIAL：临时识别结果。
+- STABLE：已确认稳定的识别结果。
+- FINAL：当前识别片段的最终结果。
 
-ASR Result
+PARTIAL：
+
+- 表示识别引擎当前产生的临时文本。
+- 后续音频可能使文本发生变化。
+- 后续结果必须更新同一个 segmentId。
+- 不得每收到一次回调就创建一条新的字幕记录。
+
+STABLE：
+
+- 只有识别引擎能够明确确认文本稳定时才能使用。
+- 不能仅凭文本短时间没有变化就认定为 STABLE。
+- 无法可靠判断稳定性的引擎应继续输出 PARTIAL，直到 FINAL。
+
+FINAL：
+
+- 表示当前识别片段已经结束。
+- 必须封存当前识别片段。
+- 即使 FINAL 文本与最后一次 PARTIAL 或 STABLE 完全相同，也必须完成封存。
+- 不得因为重复文本而创建新的字幕记录。
+- 后续音频必须进入新的识别片段。
+
+isFinal 必须与 stability 保持一致：
+
+- PARTIAL：isFinal = false。
+- STABLE：isFinal = false。
+- FINAL：isFinal = true。
+
+8.4 revision 修订规则
+
+每个 segmentId 独立维护 revision。
+
+规则：
+
+1. 第一次产生非空识别文本时，revision 从 1 开始。
+2. 英文文本真正发生变化时，revision 增加 1。
+3. 只有 stability 状态变化时，revision 不增加。
+4. 文本和状态都没有变化时，不产生无意义更新。
+5. FINAL 与最后一次临时文本相同时，保留原 revision，但仍然必须输出 FINAL。
+6. 新 segmentId 必须重新开始自己的 revision 生命周期。
+
+revision 只表示同一个识别片段内部的文本修订版本。
+
+不同 segmentId 之间不得共用 revision 计数器。
+
+8.5 时间轴结果与识别结果分离
+
+SpeechResult 不负责伪造或推断尚未验证的媒体时间。
+
+时间轴映射由独立的时间轴处理层负责。
+
+经过时间轴映射处理后，可以形成 SpeechTimelineResult。
+
+逻辑字段：
+
+SpeechTimelineResult
+ ├── sessionId
+ ├── generation
+ ├── timelineSegmentId
+ ├── segmentId
+ ├── revision
+ ├── sourceId
+ ├── text
+ ├── stability
+ ├── isFinal
+ ├── startTimeUs
+ ├── endTimeUs
+ ├── timeQuality
+ ├── tokens
+ ├── tokenTimestamps
+ ├── tokenTimestampOrigin
+ └── tokenTimestampValidity
+
+SpeechTimelineResult 必须保留原始 SpeechResult 的会话身份、识别片段身份、文本、状态和 revision。
+
+时间信息必须区分已验证、估算、相对采样位置和不可用等情况。
+
+Sherpa token 时间戳的起点语义尚未经过源码核实和实际验证时，不得直接转换为绝对字幕时间。
+
+具体时间映射规则以 AUDIO_TIMELINE_SPEC.md 为准。
+
+8.6 音频不连续与识别片段管理
+
+发生以下情况时，必须正确处理当前识别片段：
+
+- 音频采集发生缺口。
+- 音频队列丢帧。
+- ASR 输入队列拒绝音频。
+- 音频来源发生切换。
+- 预处理器时间轴重建。
+- 识别流需要重新建立。
+
+处理规则：
+
+1. 识别出当前连续音频段已经结束。
+2. 按识别引擎能力处理缺口之前尚未封存的识别结果。
+3. 不得将缺口两侧的音频错误合并。
+4. 建立新的连续音频时间段。
+5. 建立新的识别片段身份。
+6. 保持当前有效 sessionId 和 generation。
+7. 不得删除缺口之前已经产生的有效英文字幕。
+
+音频时间段身份和识别片段身份是两个不同概念，不能使用同一个字段互相替代。
+
+8.7 英文字幕生成流程
+
+识别结果必须经过统一校验和字幕记录管理。
+
+处理流程：
+
+SpeechResult
     |
     v
 Result Validation
     |
     v
-English Subtitle Record
+Session / Generation Validation
     |
     v
-Subtitle Repository
+Recognition Segment Tracking
+    |
+    v
+Subtitle Record Management
+    |
+    +------> Subtitle Repository
     |
     +------> Display Scheduler
     |
     +------> Translation Queue
 
+同一个识别片段必须关联稳定的 subtitleId。
+
+后续 PARTIAL、STABLE 和 FINAL 结果应更新同一条字幕记录。
+
+只有英文文本真正发生变化时，SubtitleRecord.subtitleVersion 才增加。
+
+识别状态变化不能单独增加 subtitleVersion。
+
+翻译任务必须关联：
+
+- sessionId
+- generation
+- subtitleId
+- subtitleVersion
+- sourceText
+
+旧版本翻译结果不得覆盖新版本字幕。
+
 英文字幕保存和显示不能等待中文翻译。
 
-8.5 ASR 异常
+字幕记录与显示调度必须保持分离。
+
+8.8 ASR 异常与故障隔离
 
 识别异常时：
 
-- 记录错误。
+- 记录错误及对应会话身份。
 - 停止无效识别任务。
-- 检查音频输入。
+- 检查音频输入和预处理状态。
 - 检查模型状态。
 - 按策略恢复识别。
-- 保留已经保存的字幕。
+- 正确结束或重建识别片段。
+- 保留已经产生的有效英文字幕。
+
+以下情况不得导致有效英文文本被删除：
+
+- 时间戳缺失。
+- token 时间戳无效。
+- 时间轴映射失败。
+- 音频发生不连续。
+- 识别流重新建立。
+- 中文翻译失败、超时或取消。
+
+时间轴异常不能被当作英文识别失败。
+
+中文翻译异常不能影响英文字幕记录。
+
+8.9 接口实施与兼容要求
+
+当前仓库中的 SpeechResult 仍属于早期简化实现。
+
+在完成统一结果契约之前，不得将其视为已经满足全部目标要求。
+
+后续实现必须遵循以下顺序：
+
+1. 核对 AudioFrame 和预处理器的时间轴元数据。
+2. 建立 timelineSegmentId 和 segmentId 的身份管理。
+3. 完善 SpeechResult。
+4. 实现识别片段生命周期和 revision。
+5. 将必要的时间轴元数据传递到识别结果处理层。
+6. 建立 SpeechTimelineResult。
+7. 将识别结果连接到 SubtitleRecord。
+8. 增加生命周期、缺口、重复 FINAL 和旧会话隔离测试。
+
+迁移过程中必须保持现有音频采集能力和已核实的 Sherpa-onnx v1.12.40 API 兼容性。
+
+不得擅自改变现有 timestampUs 的采集到达时间语义。
+
+本章定义目标技术接口和处理规则，不代表所有功能已经完成实现。
 
 ---
 
