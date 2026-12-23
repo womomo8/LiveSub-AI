@@ -74,6 +74,8 @@ public final class LiveSubAudioService extends Service {
     // Audio timeline tracking. Accessed by the drain thread.
     private long expectedNextSourceSampleFrameIndex;
     private boolean hasExpectedSourcePosition;
+    private long expectedNextSequence;
+    private boolean hasExpectedSequence;    
     private String lastSourceId;
 
     // Identity of the current continuous audio timeline segment.
@@ -149,6 +151,9 @@ public final class LiveSubAudioService extends Service {
         expectedNextSourceSampleFrameIndex = 0L;
         hasExpectedSourcePosition = false;
         lastSourceId = null;
+
+        expectedNextSequence = 0L;
+        hasExpectedSequence = false;       
 
         currentTimelineSegmentId =
                 UUID.randomUUID().toString();
@@ -413,6 +418,10 @@ public final class LiveSubAudioService extends Service {
         SpeechEngine engine = speechEngine;
 
         try {
+            boolean sequenceDiscontinuity =
+                    hasExpectedSequence
+                    && frame.sequence != expectedNextSequence;
+
             boolean sourceDiscontinuity =
                     frame.discontinuity
                     || (hasExpectedSourcePosition
@@ -421,7 +430,9 @@ public final class LiveSubAudioService extends Service {
                     || !frame.sourceId.equals(lastSourceId)));
 
             boolean discontinuity =
-                    sourceDiscontinuity || asrInputGapPending;
+                    sourceDiscontinuity
+                    || sequenceDiscontinuity
+                    || asrInputGapPending;
 
             // Queue the boundary before submitting any audio from
             // the new segment. This also applies when preprocessing
@@ -459,6 +470,9 @@ public final class LiveSubAudioService extends Service {
 
             hasExpectedSourcePosition = true;
             lastSourceId = frame.sourceId;
+
+            expectedNextSequence = frame.sequence + 1L;
+            hasExpectedSequence = true;
 
             if (samples.length == 0) {
                 return;
