@@ -1,10 +1,7 @@
+
 name: Build AudioPolicy diagnostic APK
 
 on:
-  push:
-    paths:
-      - 'tools/AudioPolicyTest/**'
-      - '.github/workflows/audio-policy-test.yml'
   workflow_dispatch:
 
 permissions:
@@ -43,8 +40,6 @@ jobs:
       - name: Accept Android SDK licenses
         shell: bash
         run: |
-          # sdkmanager exits after consuming the licenses; `yes` may then
-          # receive SIGPIPE. Do not let that harmless producer exit fail the job.
           set +o pipefail
           yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
           SDKMANAGER_STATUS=${PIPESTATUS[1]}
