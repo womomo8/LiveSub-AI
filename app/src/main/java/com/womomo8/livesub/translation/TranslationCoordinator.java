@@ -899,6 +899,8 @@ public final class TranslationCoordinator implements AutoCloseable {
             Thread.currentThread().interrupt();
         }
 
+    }
+
     private static final class TranslationTask {
 
         final String taskId;
