@@ -315,7 +315,7 @@ public final class SubtitleRecordDatabase extends SQLiteOpenHelper {
      * 分页读取全部历史字幕记录。
      *
      * 按创建时间升序排列。
-     * 使用 rowid 作为相同创建时间时的稳定排序依据。
+     * 使用 subtitleId 作为相同创建时间时的稳定排序依据。
      *
      * pageSize 必须大于 0。
      * offset 不得小于 0。
@@ -333,7 +333,7 @@ public final class SubtitleRecordDatabase extends SQLiteOpenHelper {
                 null,
                 null,
                 null,
-                COLUMN_CREATED_AT + " ASC, rowid ASC",
+                COLUMN_CREATED_AT + " ASC, " + COLUMN_SUBTITLE_ID + " ASC",
                 pageSize + " OFFSET " + offset
         );
 
@@ -370,7 +370,7 @@ public final class SubtitleRecordDatabase extends SQLiteOpenHelper {
                 },
                 null,
                 null,
-                COLUMN_CREATED_AT + " ASC, rowid ASC",
+                COLUMN_CREATED_AT + " ASC, " + COLUMN_SUBTITLE_ID + " ASC",
                 pageSize + " OFFSET " + offset
         );
 
@@ -416,7 +416,7 @@ public final class SubtitleRecordDatabase extends SQLiteOpenHelper {
                 null,
                 null,
                 null,
-                COLUMN_CREATED_AT + " ASC, rowid ASC"
+                COLUMN_CREATED_AT + " ASC, " + COLUMN_SUBTITLE_ID + " ASC"
         );
 
         return readRecords(cursor);
