@@ -210,9 +210,14 @@ public final class LiveSubAudioService extends Service {
                             timelineError);
                 }
 
-                // Always store the original ASR result first.
-                SubtitleRecord record =
-                        subtitleRecords.acceptResult(result);
+        // Always store the original ASR result first.
+        // Preserve the audio source even when timeline mapping is unavailable.
+        String sourceId = timelineResult == null
+                ? null
+                : timelineResult.sourceId;
+
+        SubtitleRecord record =
+                subtitleRecords.acceptResult(result, sourceId);
 
                 if (record == null) {
                     Log.d(TAG,
@@ -227,13 +232,14 @@ public final class LiveSubAudioService extends Service {
                         && timelineResult.startTimeUs
                                 != SpeechTimelineResult.UNKNOWN_TIME_US) {
 
-                    subtitleRecords.updateTimeline(
-                            result.sessionId,
-                            result.generation,
-                            record.subtitleId,
-                            timelineResult.startTimeUs,
-                            timelineResult.endTimeUs
-                    );
+            subtitleRecords.updateTimeline(
+                    result.sessionId,
+                    result.generation,
+                    record.subtitleId,
+                    timelineResult.sourceId,
+                    timelineResult.startTimeUs,
+                    timelineResult.endTimeUs
+            );
 
                     SubtitleRecord updated =
                             subtitleRecords.getById(record.subtitleId);
