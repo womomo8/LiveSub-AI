@@ -7,9 +7,11 @@ import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.AudioManager;
+import android.media.AudioTimestamp;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
@@ -186,10 +188,15 @@ public final class MainActivity extends Activity {
 
     private void runCapture() {
         long totalSamples = 0;
+        long totalFramesRead = 0;
+        int pendingShorts = 0;
         long nonZeroSamples = 0;
         long blocks = 0;
         double sumSquares = 0.0;
         int peak = 0;
+
+        TimestampProbeState timestampState = new TimestampProbeState();
+
         long lastReport = System.currentTimeMillis();
 
         try {
@@ -329,6 +336,7 @@ public final class MainActivity extends Activity {
 
             final AudioRecord activeRecord = created;
             short[] buffer = new short[READ_SHORTS];
+            AudioTimestamp timestamp = new AudioTimestamp();
 
             while (reading) {
                 int count = activeRecord.read(
@@ -352,6 +360,9 @@ public final class MainActivity extends Activity {
                     }
 
                     totalSamples += count;
+                    long shortsWithCarry = (long) pendingShorts + count;
+                    totalFramesRead += shortsWithCarry / 2L;
+                    pendingShorts = (int) (shortsWithCarry % 2L);                                 
 
                     long now = System.currentTimeMillis();
 
@@ -372,6 +383,13 @@ public final class MainActivity extends Activity {
                                 b, s, ratio, rms, p
                         ));
 
+                        logLine(probeAudioTimestamp(
+                                activeRecord,
+                                timestamp,
+                                totalFramesRead,
+                                timestampState
+                        ));
+                        
                         lastReport = now;
                     }
                 } else if (count == 0) {
@@ -403,6 +421,15 @@ public final class MainActivity extends Activity {
                     blocks, totalSamples, ratio, rms, peak
             ));
 
+            logLine("AudioTimestamp汇总：calls=" +
+                    timestampState.calls +
+                    " success=" + timestampState.successes + "\n");
+
+            if (pendingShorts != 0) {
+                logLine("注意：结束时存在未组成完整双声道帧的剩余采样数=" +
+                        pendingShorts + "\n");
+            }
+            
             if (totalSamples == 0) {
                 logLine("结果：没有读取到 PCM 样本。\n");
             } else if (nonZeroSamples == 0) {
@@ -465,6 +492,113 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private static final class TimestampProbeState {
+        long calls;
+        long successes;
+        long previousFramePosition = -1L;
+        long previousNanoTime = -1L;
+        long previousReadFrames = -1L;
+    }
+
+    private String probeAudioTimestamp(
+            AudioRecord activeRecord,
+            AudioTimestamp timestamp,
+            long totalFramesRead,
+            TimestampProbeState state) {
+
+        state.calls++;
+
+        long callStartNanos = SystemClock.elapsedRealtimeNanos();
+
+        final int status;
+
+        try {
+            status = activeRecord.getTimestamp(
+                    timestamp,
+                    AudioTimestamp.TIMEBASE_BOOTTIME
+            );
+        } catch (Throwable t) {
+            return "AudioTimestamp读取异常（不影响PCM）：" +
+                    describe(t) + "\n";
+        }
+
+        long callEndNanos = SystemClock.elapsedRealtimeNanos();
+        long callCostUs =
+                (callEndNanos - callStartNanos) / 1000L;
+
+        if (status != 0) {
+            return String.format(
+                    Locale.US,
+                    "AudioTimestamp不可用：status=%d calls=%d success=%d callCostUs=%d\n",
+                    status,
+                    state.calls,
+                    state.successes,
+                    callCostUs
+            );
+        }
+
+        if (timestamp.framePosition < 0 || timestamp.nanoTime <= 0) {
+            return "AudioTimestamp返回成功，但时间戳字段无效；不参与映射。\n";
+        }
+
+        state.successes++;
+
+        long midpointNanos =
+                callStartNanos + (callEndNanos - callStartNanos) / 2L;
+
+        long timeOffsetUs =
+                (timestamp.nanoTime - midpointNanos) / 1000L;
+
+        long frameOffset =
+                timestamp.framePosition - totalFramesRead;
+
+        String trend;
+
+        if (state.previousFramePosition < 0 ||
+                state.previousNanoTime < 0) {
+
+            trend = "FIRST";
+
+        } else {
+            long frameDelta =
+                    timestamp.framePosition - state.previousFramePosition;
+
+            long timeDeltaUs =
+                    (timestamp.nanoTime - state.previousNanoTime) / 1000L;
+
+            long readFrameDelta =
+                    totalFramesRead - state.previousReadFrames;
+
+            boolean monotonic =
+                    timestamp.framePosition >= state.previousFramePosition &&
+                    timestamp.nanoTime >= state.previousNanoTime;
+
+            trend = String.format(
+                    Locale.US,
+                    "frameDelta=%d timeDeltaUs=%d readFrameDelta=%d monotonic=%s",
+                    frameDelta,
+                    timeDeltaUs,
+                    readFrameDelta,
+                    monotonic
+            );
+        }
+
+        state.previousFramePosition = timestamp.framePosition;
+        state.previousNanoTime = timestamp.nanoTime;
+        state.previousReadFrames = totalFramesRead;
+
+        return String.format(
+                Locale.US,
+                "AudioTimestamp诊断：framePosition=%d framesRead=%d frameOffset=%d timeOffsetVsCallMidpointUs=%d callCostUs=%d %s（诊断数据，不代表已验证硬件时间锚点）\n",
+                timestamp.framePosition,
+                totalFramesRead,
+                frameOffset,
+                timeOffsetUs,
+                callCostUs,
+                trend
+        );
+    }
+    
     private static int staticInt(Class<?> type, String fieldName)
             throws Exception {
         Field field = type.getField(fieldName);
