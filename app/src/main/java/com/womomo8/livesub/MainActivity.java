@@ -22,7 +22,6 @@ import com.womomo8.livesub.subtitle.display.SubtitleDisplayPreferences;
 import com.womomo8.livesub.translation.VoxNexusModelManager;
 
 import java.io.File;
-import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -193,9 +192,6 @@ public final class MainActivity extends Activity {
         root.addView(title);
     }
 
-    /**
-     * Adds a remote-control-friendly subtitle mode button.
-     */
     private void addDisplayModeButton(
             LinearLayout root,
             String title,
@@ -271,9 +267,7 @@ public final class MainActivity extends Activity {
         importModelButton.setEnabled(!busy);
         startButton.setEnabled(!busy);
 
-        /*
-         * The stop button deliberately remains enabled.
-         */
+        // 停止服务按钮始终保持可用。
     }
 
     private void refreshModelStatuses() {
@@ -312,7 +306,7 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Downloads the four Sherpa-ONNX English model files.
+     * 下载 Sherpa-ONNX 英文识别模型。
      */
     private void downloadEnglishModel() {
 
@@ -337,59 +331,79 @@ public final class MainActivity extends Activity {
                 resultFile =
                         SherpaOnnxModelManager.download(
                                 getApplicationContext(),
-                                (fileName,
-                                 completedFiles,
-                                 totalFiles,
-                                 downloadedBytes,
-                                 totalBytes) -> {
+                                new SherpaOnnxModelManager.ProgressListener() {
 
-                                    String message;
+                                    @Override
+                                    public void onStatus(String message) {
 
-                                    if (downloadedBytes > 0
-                                            && totalBytes > 0) {
+                                        runOnUiThread(() -> {
+                                            if (!isFinishing()
+                                                    && !isDestroyed()) {
 
-                                        int percent = (int) (
-                                                downloadedBytes
-                                                        * 100L
-                                                        / totalBytes
-                                        );
-
-                                        message =
-                                                "英文模型："
-                                                        + (completedFiles + 1)
-                                                        + "/"
-                                                        + totalFiles
-                                                        + "，"
-                                                        + fileName
-                                                        + "，"
-                                                        + percent
-                                                        + "%";
-
-                                    } else if (downloadedBytes > 0) {
-
-                                        message =
-                                                "英文模型："
-                                                        + completedFiles
-                                                        + "/"
-                                                        + totalFiles
-                                                        + "，正在完成 "
-                                                        + fileName;
-
-                                    } else {
-
-                                        message =
-                                                "英文模型：正在下载 "
-                                                        + fileName;
+                                                englishModelStatus.setText(
+                                                        "英文模型：" + message
+                                                );
+                                            }
+                                        });
                                     }
 
-                                    runOnUiThread(() -> {
-                                        if (!isFinishing()
-                                                && !isDestroyed()) {
-                                            englishModelStatus.setText(
-                                                    message
+                                    @Override
+                                    public void onProgress(
+                                            String fileName,
+                                            int completedFiles,
+                                            int totalFiles,
+                                            long downloadedBytes,
+                                            long totalBytes) {
+
+                                        final String message;
+
+                                        if (downloadedBytes > 0
+                                                && totalBytes > 0) {
+
+                                            int percent = (int) (
+                                                    downloadedBytes
+                                                            * 100L
+                                                            / totalBytes
                                             );
+
+                                            message =
+                                                    "英文模型："
+                                                            + (completedFiles + 1)
+                                                            + "/"
+                                                            + totalFiles
+                                                            + "，"
+                                                            + fileName
+                                                            + "，"
+                                                            + percent
+                                                            + "%";
+
+                                        } else if (downloadedBytes > 0) {
+
+                                            message =
+                                                    "英文模型："
+                                                            + completedFiles
+                                                            + "/"
+                                                            + totalFiles
+                                                            + "，正在完成 "
+                                                            + fileName;
+
+                                        } else {
+
+                                            message =
+                                                    "英文模型：正在下载 "
+                                                            + fileName;
                                         }
-                                    });
+
+                                        runOnUiThread(() -> {
+                                            if (!isFinishing()
+                                                    && !isDestroyed()) {
+
+                                                englishModelStatus.setText(
+                                                        message
+                                                );
+                                            }
+                                        });
+                                    }
                                 }
                         );
 
@@ -440,7 +454,7 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Downloads the VoxNexus GGUF translation model.
+     * 下载 VoxNexus GGUF 中文翻译模型。
      */
     private void downloadTranslationModel() {
 
@@ -473,6 +487,7 @@ public final class MainActivity extends Activity {
                                         runOnUiThread(() -> {
                                             if (!isFinishing()
                                                     && !isDestroyed()) {
+
                                                 translationModelStatus.setText(
                                                         "中文模型：" + message
                                                 );
@@ -485,7 +500,7 @@ public final class MainActivity extends Activity {
                                             long downloadedBytes,
                                             long totalBytes) {
 
-                                        String message;
+                                        final String message;
 
                                         if (totalBytes > 0) {
 
@@ -512,6 +527,7 @@ public final class MainActivity extends Activity {
                                         runOnUiThread(() -> {
                                             if (!isFinishing()
                                                     && !isDestroyed()) {
+
                                                 translationModelStatus.setText(
                                                         message
                                                 );
@@ -599,9 +615,6 @@ public final class MainActivity extends Activity {
         return message;
     }
 
-    /**
-     * Opens Android's system document picker.
-     */
     private void openTranslationModelPicker() {
 
         if (modelOperationInProgress) {
@@ -731,10 +744,8 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Before requesting permissions or starting the service,
-     * validate the required English model on the worker thread.
-     *
-     * The Chinese translation model is optional.
+     * 启动服务前，必须先在后台验证英文识别模型。
+     * 中文翻译模型是可选项。
      */
     private void requestAndStart() {
 
