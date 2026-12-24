@@ -184,21 +184,44 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 timelineSegmentId);
     }
 
-acceptedSessionId = sessionId;
-acceptedGeneration = generation;
-acceptedTimelineSegmentId = timelineSegmentId;
-acceptingAudio = true;
+    private void startSessionInternal(
+            String sessionId,
+            long generation,
+            String timelineSegmentId) {
 
-failedSessionId = null;
-failedGeneration = 0L;
-sessionFailureReported = false;
+        if (sessionId == null || sessionId.length() == 0) {
+            throw new IllegalArgumentException(
+                    "Session ID is empty");
+        }
 
-pendingDiscontinuityCommand = null;
+        if (generation < 0L) {
+            throw new IllegalArgumentException(
+                    "Generation must not be negative");
+        }
 
-commands.add(new StartCommand(
-        sessionId,
-        generation,
-        timelineSegmentId));
+        synchronized (stateLock) {
+            if (closed || !initialized) {
+                throw new IllegalStateException(
+                        "Engine is not ready");
+            }
+
+            acceptedSessionId = sessionId;
+            acceptedGeneration = generation;
+            acceptedTimelineSegmentId = timelineSegmentId;
+            acceptingAudio = true;
+
+            failedSessionId = null;
+            failedGeneration = 0L;
+            sessionFailureReported = false;
+
+            pendingDiscontinuityCommand = null;
+
+            commands.add(new StartCommand(
+                    sessionId,
+                    generation,
+                    timelineSegmentId));
+        }
+    }
 
     @Override
     public void signalDiscontinuity() {
