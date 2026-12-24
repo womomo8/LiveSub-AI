@@ -85,11 +85,27 @@ public final class SubtitleRecordManager {
     /**
      * 接收一条 ASR 识别结果。
      *
+     * 兼容旧接口。
+     * 未提供 sourceId 时，来源标识保持原值。
+     *
      * 成功时返回更新后的 SubtitleRecord。
      * 结果无效、过期或乱序时返回 null。
      */
     public synchronized SubtitleRecord acceptResult(
             SpeechResult result) {
+
+        return acceptResult(result, null);
+    }
+
+    /**
+     * 接收 ASR 识别结果，并保存对应的音频来源标识。
+     *
+     * sourceId 不可用时传 null；
+     * 后续有效时间轴结果仍可补充来源。
+     */
+    public synchronized SubtitleRecord acceptResult(
+            SpeechResult result,
+            String sourceId) {
 
         if (result == null) {
             return null;
@@ -137,7 +153,7 @@ public final class SubtitleRecordManager {
             SubtitleRecord record = SubtitleRecord.create(
                     result.sessionId,
                     result.generation,
-                    null,
+                    sourceId,
                     result.text,
                     newStatus
             );
@@ -288,6 +304,9 @@ public final class SubtitleRecordManager {
     /**
      * 更新字幕时间轴。
      *
+     * 兼容旧接口。
+     * 不提供 sourceId 时保留原有来源标识。
+     *
      * 时间必须由独立时间轴处理层提供。
      * 本管理器不会使用 captureArrivalTimeUs 推算字幕时间。
      */
@@ -295,6 +314,29 @@ public final class SubtitleRecordManager {
             String sessionId,
             long generation,
             String subtitleId,
+            long startTimeUs,
+            long endTimeUs) {
+
+        return updateTimeline(
+                sessionId,
+                generation,
+                subtitleId,
+                null,
+                startTimeUs,
+                endTimeUs
+        );
+    }
+
+    /**
+     * 更新字幕来源标识和时间轴。
+     *
+     * sourceId 为 null 时保留记录中已有的来源标识。
+     */
+    public synchronized boolean updateTimeline(
+            String sessionId,
+            long generation,
+            String subtitleId,
+            String sourceId,
             long startTimeUs,
             long endTimeUs) {
 
@@ -315,6 +357,7 @@ public final class SubtitleRecordManager {
 
         try {
             SubtitleRecord updated = record.withTimeline(
+                    sourceId,
                     startTimeUs,
                     endTimeUs
             );
