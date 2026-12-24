@@ -57,6 +57,9 @@ public final class AudioCaptureClient {
     private final AtomicBoolean stopped =
             new AtomicBoolean(false);
 
+    private final AtomicBoolean stopNotified =
+            new AtomicBoolean(false);
+
     private final CountDownLatch connectedLatch =
             new CountDownLatch(1);
 
@@ -81,8 +84,10 @@ public final class AudioCaptureClient {
                 IBinder service) {
 
             synchronized (lock) {
-                remoteService =
-                        IAudioCaptureService.Stub.asInterface(service);
+                if (!stopped.get()) {
+                    remoteService =
+                            IAudioCaptureService.Stub.asInterface(service);
+                }
             }
 
             connectedLatch.countDown();
@@ -97,13 +102,11 @@ public final class AudioCaptureClient {
 
             remoteService = null;
 
-            reportError(
+            terminateSession(
                     "binder-disconnected",
                     new IllegalStateException(
                             "System audio capture service disconnected")
             );
-
-            finishLocalResources();
         }
 
         @Override
@@ -113,13 +116,11 @@ public final class AudioCaptureClient {
 
             remoteService = null;
 
-            reportError(
+            terminateSession(
                     "binder-binding-died",
                     new IllegalStateException(
                             "System audio capture binding died")
             );
-
-            finishLocalResources();
         }
 
         @Override
@@ -129,13 +130,13 @@ public final class AudioCaptureClient {
 
             remoteService = null;
 
-            reportError(
+            connectedLatch.countDown();
+
+            terminateSession(
                     "binder-null-binding",
                     new IllegalStateException(
                             "System audio capture service returned null binding")
             );
-
-            finishLocalResources();
         }
     };
 
@@ -169,15 +170,12 @@ public final class AudioCaptureClient {
                 return false;
             }
 
-            /*
-             * 校验会话、来源和连续时间段身份。
-             * 不允许旧会话或其他来源的帧进入当前队列。
-             */
             if (!session.sessionId.equals(sessionId)
                     || session.generation != generation
                     || !CAPTURE_SOURCE_ID.equals(sourceId)
-                    || !activeTimelineSegmentId.equals(
-                            timelineSegmentId)) {
+                    || timelineSegmentId == null
+                    || !timelineSegmentId.equals(
+                            activeTimelineSegmentId)) {
 
                 reportError(
                         "frame-identity",
@@ -199,10 +197,6 @@ public final class AudioCaptureClient {
                             "Invalid PCM frame metadata");
                 }
 
-                /*
-                 * 从共享内存复制到独立 short[]。
-                 * 返回后采集进程才可以覆盖共享内存。
-                 */
                 short[] pcm16 = buffer.read(
                         sampleCount,
                         channels
@@ -225,9 +219,6 @@ public final class AudioCaptureClient {
                         discontinuityReason
                 );
 
-                /*
-                 * 保留原有有界队列、溢出处理和时间轴身份。
-                 */
                 frames.offer(frame);
 
                 return true;
@@ -278,12 +269,7 @@ public final class AudioCaptureClient {
             }
 
             finishLocalResources();
-
-            Listener target = listener;
-
-            if (target != null) {
-                target.onStopped(session);
-            }
+            notifyStopped(session);
         }
     };
 
@@ -307,7 +293,8 @@ public final class AudioCaptureClient {
      *
      * 必须从工作线程调用，不能从主线程调用。
      *
-     * 返回 true 表示采集服务接受了启动请求。
+     * 返回 true 表示采集服务接受了启动请求，
+     * 且客户端尚未收到会话终止通知。
      */
     public boolean start(
             AudioSession session,
@@ -323,12 +310,13 @@ public final class AudioCaptureClient {
 
         synchronized (lock) {
 
-            if (started || bound) {
+            if (started || bound || activeSession != null) {
                 throw new IllegalStateException(
                         "Audio capture client is already active");
             }
 
             stopped.set(false);
+            stopNotified.set(false);
 
             activeSession = session;
             activeTimelineSegmentId = timelineSegmentId;
@@ -422,14 +410,29 @@ public final class AudioCaptureClient {
             throw error;
         }
 
-        if (!accepted) {
+        if (!accepted || stopped.get()) {
             finishLocalResources();
 
             throw new IllegalStateException(
-                    "Capture service rejected the start request");
+                    "Capture service rejected or terminated the start request");
         }
 
-        started = true;
+        synchronized (lock) {
+            if (stopped.get()
+                    || activeSession == null
+                    || !session.sessionId.equals(
+                            activeSession.sessionId)
+                    || session.generation
+                            != activeSession.generation) {
+
+                finishLocalResources();
+
+                throw new IllegalStateException(
+                        "Capture session ended during startup");
+            }
+
+            started = true;
+        }
 
         Log.i(TAG,
                 "Capture started: session=" + session.sessionId
@@ -460,6 +463,8 @@ public final class AudioCaptureClient {
             return;
         }
 
+        connectedLatch.countDown();
+
         IAudioCaptureService service = remoteService;
 
         if (service != null) {
@@ -473,11 +478,15 @@ public final class AudioCaptureClient {
                         error);
 
                 reportError("binder-stop", error);
+
                 finishLocalResources();
+                notifyStopped(session);
+
             }
 
         } else {
             finishLocalResources();
+            notifyStopped(session);
         }
     }
 
@@ -503,6 +512,52 @@ public final class AudioCaptureClient {
     }
 
     /**
+     * 统一处理采集会话意外终止。
+     *
+     * 先报告错误，再释放本地资源，最后通知主服务输入结束。
+     */
+    private void terminateSession(
+            String stage,
+            Throwable error) {
+
+        AudioSession session = activeSession;
+
+        if (session == null) {
+            connectedLatch.countDown();
+            finishLocalResources();
+            return;
+        }
+
+        reportError(stage, error);
+
+        finishLocalResources();
+        notifyStopped(session);
+    }
+
+    /**
+     * 确保主服务最多收到一次停止通知。
+     */
+    private void notifyStopped(AudioSession session) {
+
+        if (session == null
+                || !stopNotified.compareAndSet(false, true)) {
+            return;
+        }
+
+        Listener target = listener;
+
+        if (target != null) {
+            try {
+                target.onStopped(session);
+            } catch (Throwable callbackError) {
+                Log.e(TAG,
+                        "Capture stopped listener failed",
+                        callbackError);
+            }
+        }
+    }
+
+    /**
      * 释放核心进程本地资源。
      *
      * 采集端收到停止通知或 Binder 断开后，
@@ -511,6 +566,7 @@ public final class AudioCaptureClient {
     private void finishLocalResources() {
 
         stopped.set(true);
+        connectedLatch.countDown();
 
         SharedPcmBuffer buffer;
 
