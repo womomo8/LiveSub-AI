@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.translation;
 
 import android.content.ContentResolver;
@@ -14,14 +13,8 @@ import java.io.InputStream;
 /**
  * Manages the local VoxNexus GGUF translation model.
  *
- * Responsibilities:
- * 1. Import a model selected through Android's document picker.
- * 2. Store the model in the application's private files directory.
- * 3. Validate the GGUF file header before accepting the import.
- * 4. Replace an existing model without deleting it before the
- *    replacement has been copied and validated.
- *
- * This class does not load or initialize the native engine.
+ * This class imports and validates the model file.
+ * It does not load or initialize the native engine.
  */
 public final class VoxNexusModelManager {
 
@@ -40,12 +33,17 @@ public final class VoxNexusModelManager {
     private static final int COPY_BUFFER_SIZE =
             64 * 1024;
 
+    /*
+     * Prevent concurrent imports from sharing temporary
+     * and backup files.
+     */
+    private static final Object IMPORT_LOCK = new Object();
+
     private VoxNexusModelManager() {
     }
 
     /**
      * Returns the fixed internal model path.
-     *
      * The returned file may not exist yet.
      */
     public static File getModelFile(Context context)
@@ -57,8 +55,17 @@ public final class VoxNexusModelManager {
             );
         }
 
+        Context appContext =
+                context.getApplicationContext();
+
+        if (appContext == null) {
+            throw new IllegalArgumentException(
+                    "Application context cannot be null"
+            );
+        }
+
         File directory = new File(
-                context.getApplicationContext().getFilesDir(),
+                appContext.getFilesDir(),
                 MODEL_DIRECTORY
         );
 
@@ -71,6 +78,8 @@ public final class VoxNexusModelManager {
     /**
      * Returns true only when the model exists, is readable,
      * and has a valid GGUF magic header.
+     *
+     * This does not prove that the complete model can load.
      */
     public static boolean hasValidModel(Context context) {
 
@@ -86,11 +95,11 @@ public final class VoxNexusModelManager {
     /**
      * Imports a model from an Android content URI.
      *
-     * The caller must ensure that no native translation engine
-     * is currently using the existing model file.
+     * The caller must ensure that no native translation
+     * engine is currently using the existing model file.
      *
-     * The source URI is read immediately. A persistent URI
-     * permission is therefore not required after import.
+     * The source URI is read immediately, so persistent
+     * URI permission is not required after import.
      *
      * @return the canonical internal model file
      */
@@ -110,11 +119,25 @@ public final class VoxNexusModelManager {
             );
         }
 
-        Context appContext =
-                context.getApplicationContext();
+        synchronized (IMPORT_LOCK) {
+            return importModelLocked(
+                    context.getApplicationContext(),
+                    sourceUri
+            );
+        }
+    }
+
+    private static File importModelLocked(
+            Context appContext,
+            Uri sourceUri) throws IOException {
+
+        if (appContext == null) {
+            throw new IllegalArgumentException(
+                    "Application context cannot be null"
+            );
+        }
 
         File modelFile = getModelFile(appContext);
-
         File directory = modelFile.getParentFile();
 
         if (directory == null) {
@@ -131,6 +154,13 @@ public final class VoxNexusModelManager {
             );
         }
 
+        if (!directory.isDirectory()) {
+            throw new IOException(
+                    "Model path is not a directory: "
+                            + directory.getAbsolutePath()
+            );
+        }
+
         File temporaryFile = new File(
                 directory,
                 TEMP_FILE_NAME
@@ -141,7 +171,7 @@ public final class VoxNexusModelManager {
                 BACKUP_FILE_NAME
         );
 
-        deleteTemporaryFile(temporaryFile);
+        deleteFileOrThrow(temporaryFile);
 
         ContentResolver resolver =
                 appContext.getContentResolver();
@@ -161,7 +191,7 @@ public final class VoxNexusModelManager {
             );
 
         } catch (SecurityException error) {
-            deleteTemporaryFile(temporaryFile);
+            temporaryFile.delete();
 
             throw new IOException(
                     "No permission to read the selected model file",
@@ -169,12 +199,12 @@ public final class VoxNexusModelManager {
             );
 
         } catch (IOException error) {
-            deleteTemporaryFile(temporaryFile);
+            temporaryFile.delete();
             throw error;
         }
 
         if (!isValidModelFile(temporaryFile)) {
-            deleteTemporaryFile(temporaryFile);
+            deleteFileOrThrow(temporaryFile);
 
             throw new IOException(
                     "Invalid GGUF model file: "
@@ -183,17 +213,18 @@ public final class VoxNexusModelManager {
         }
 
         /*
-         * Preserve the previous model until the new file
-         * has been fully copied and validated.
+         * A stale backup must not be silently overwritten.
+         * If it cannot be removed, abort before moving the
+         * currently installed model.
          */
-        deleteTemporaryFile(backupFile);
+        deleteFileOrThrow(backupFile);
 
         boolean previousModelMoved = false;
 
         if (modelFile.exists()) {
 
             if (!modelFile.renameTo(backupFile)) {
-                deleteTemporaryFile(temporaryFile);
+                deleteFileOrThrow(temporaryFile);
 
                 throw new IOException(
                         "Unable to preserve the existing model"
@@ -206,10 +237,13 @@ public final class VoxNexusModelManager {
         if (!temporaryFile.renameTo(modelFile)) {
 
             if (previousModelMoved) {
-                backupFile.renameTo(modelFile);
+                restorePreviousModel(
+                        modelFile,
+                        backupFile
+                );
             }
 
-            deleteTemporaryFile(temporaryFile);
+            temporaryFile.delete();
 
             throw new IOException(
                     "Unable to install the imported model"
@@ -218,10 +252,20 @@ public final class VoxNexusModelManager {
 
         if (!isValidModelFile(modelFile)) {
 
-            deleteTemporaryFile(modelFile);
+            if (!modelFile.delete()) {
+                throw new IOException(
+                        "Imported model failed validation, "
+                                + "but the invalid file could not be removed. "
+                                + "Previous model is preserved at: "
+                                + backupFile.getAbsolutePath()
+                );
+            }
 
             if (previousModelMoved) {
-                backupFile.renameTo(modelFile);
+                restorePreviousModel(
+                        modelFile,
+                        backupFile
+                );
             }
 
             throw new IOException(
@@ -229,17 +273,62 @@ public final class VoxNexusModelManager {
             );
         }
 
+        /*
+         * The new model is installed and validated.
+         * Failure to remove the old backup does not invalidate
+         * the installed model. Keep the backup rather than
+         * risking deletion of the working model.
+         */
         if (previousModelMoved) {
-            deleteTemporaryFile(backupFile);
+            backupFile.delete();
         }
 
         return modelFile.getCanonicalFile();
     }
 
     /**
-     * Copies the source stream using a bounded memory buffer.
+     * Restores the previous model.
      *
-     * The model is written to a temporary file first.
+     * If restoration fails, the backup is deliberately
+     * retained and its path is included in the exception.
+     */
+    private static void restorePreviousModel(
+            File modelFile,
+            File backupFile) throws IOException {
+
+        if (!backupFile.exists()) {
+            throw new IOException(
+                    "Previous model backup is missing: "
+                            + backupFile.getAbsolutePath()
+            );
+        }
+
+        if (modelFile.exists() && !modelFile.delete()) {
+            throw new IOException(
+                    "Unable to remove the failed replacement. "
+                            + "Previous model is preserved at: "
+                            + backupFile.getAbsolutePath()
+            );
+        }
+
+        if (!backupFile.renameTo(modelFile)) {
+            throw new IOException(
+                    "Unable to restore the previous model. "
+                            + "The backup is preserved at: "
+                            + backupFile.getAbsolutePath()
+            );
+        }
+
+        if (!isValidModelFile(modelFile)) {
+            throw new IOException(
+                    "Restored model failed GGUF header validation: "
+                            + modelFile.getAbsolutePath()
+            );
+        }
+    }
+
+    /**
+     * Copies the source stream using a bounded memory buffer.
      */
     private static void copyToTemporaryFile(
             InputStream input,
@@ -262,21 +351,15 @@ public final class VoxNexusModelManager {
             }
 
             output.flush();
-
-            /*
-             * Request that copied model data be synchronized
-             * to storage before the temporary file is accepted.
-             */
             output.getFD().sync();
         }
     }
 
     /**
-     * Validates the GGUF magic header.
+     * Validates the four-byte GGUF magic header.
      *
-     * GGUF files begin with the four ASCII bytes "GGUF".
-     * This check does not prove that the complete model can
-     * be loaded by the native inference engine.
+     * This does not validate the complete model structure
+     * or guarantee that the native engine can load it.
      */
     private static boolean isValidModelFile(
             File file) {
@@ -324,10 +407,16 @@ public final class VoxNexusModelManager {
         }
     }
 
-    private static void deleteTemporaryFile(File file) {
+    private static void deleteFileOrThrow(
+            File file) throws IOException {
 
-        if (file != null && file.exists()) {
-            file.delete();
+        if (file != null
+                && file.exists()
+                && !file.delete()) {
+            throw new IOException(
+                    "Unable to delete file: "
+                            + file.getAbsolutePath()
+            );
         }
     }
 }
