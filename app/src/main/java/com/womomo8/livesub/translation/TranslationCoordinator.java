@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.translation;
 
 import android.util.Log;
@@ -48,8 +47,20 @@ public final class TranslationCoordinator implements AutoCloseable {
                 String targetLanguage
         ) throws Exception;
 
+        /**
+         * Requests cancellation of the current translation.
+         *
+         * This method must be thread-safe because it may be called
+         * from a different thread while translate() is executing.
+         */
         void cancel();
 
+        /**
+         * Releases engine resources.
+         *
+         * This method is called only after the translation worker
+         * has actually terminated.
+         */
         void close();
     }
 
@@ -231,6 +242,7 @@ public final class TranslationCoordinator implements AutoCloseable {
 
         SubtitleRecord queuedRecord = null;
         TranslationTask task;
+        boolean queueRejected = false;
 
         synchronized (lock) {
 
@@ -318,15 +330,22 @@ public final class TranslationCoordinator implements AutoCloseable {
                                 + task.taskId,
                         error);
 
-                notifyRecordUpdated(queuedRecord);
-
-                notifyTranslationError(
-                        task.taskId,
-                        "TRANSLATION_QUEUE_FULL"
-                );
-
-                return false;
+                queueRejected = true;
             }
+        }
+
+        /*
+         * Listener callbacks must run outside the coordinator lock.
+         */
+        if (queueRejected) {
+            notifyRecordUpdated(queuedRecord);
+
+            notifyTranslationError(
+                    task.taskId,
+                    "TRANSLATION_QUEUE_FULL"
+            );
+
+            return false;
         }
 
         notifyRecordUpdated(queuedRecord);
@@ -717,32 +736,51 @@ public final class TranslationCoordinator implements AutoCloseable {
 
         executor.shutdownNow();
 
-        try {
-            engine.cancel();
-        } catch (Throwable error) {
-            Log.w(TAG,
-                    "Unable to cancel engine during shutdown",
-                    error);
-        }
+        /*
+         * Native translation may not stop immediately when its worker
+         * is interrupted. Never close the engine while translate() may
+         * still be executing; defer engine.close() until the executor
+         * has actually terminated.
+         */
+        Thread cleanupThread = new Thread(
+                () -> {
+                    boolean interrupted = false;
 
-        try {
-            executor.awaitTermination(
-                    10L,
-                    TimeUnit.SECONDS
-            );
-        } catch (InterruptedException error) {
-            Thread.currentThread().interrupt();
-        }
+                    while (!executor.isTerminated()) {
+                        try {
+                            executor.awaitTermination(
+                                    1L,
+                                    TimeUnit.SECONDS
+                            );
+                        } catch (InterruptedException error) {
+                            interrupted = true;
+                        }
+                    }
 
-        try {
-            engine.close();
-        } catch (Throwable error) {
-            Log.e(TAG,
-                    "Unable to close translation engine",
-                    error);
-        }
+                    try {
+                        engine.close();
+                    } catch (Throwable error) {
+                        Log.e(TAG,
+                                "Unable to close translation engine",
+                                error);
+                    }
 
-        Log.i(TAG, "Translation coordinator closed");
+                    Log.i(TAG,
+                            "Translation coordinator closed");
+
+                    if (interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                },
+                "LiveSub-Translation-Cleanup"
+        );
+
+        cleanupThread.setDaemon(true);
+        cleanupThread.start();
+
+        Log.i(TAG,
+                "Translation shutdown requested; "
+                        + "engine cleanup will follow worker termination");
     }
 
     /**
