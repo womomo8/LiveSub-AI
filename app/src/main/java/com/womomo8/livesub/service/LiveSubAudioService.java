@@ -49,8 +49,7 @@ public final class LiveSubAudioService extends Service {
             new BoundedAudioFrameQueue(24);
 
     private final SessionManager sessions = new SessionManager();
-    private final SubtitleRecordManager subtitleRecords =
-            new SubtitleRecordManager();
+    private SubtitleRecordManager subtitleRecords;
 
     private final Handler main =
             new Handler(Looper.getMainLooper());
@@ -98,6 +97,20 @@ public final class LiveSubAudioService extends Service {
     private boolean asrInputGapPending;
     private String pendingDiscontinuityReason;
 
+    @Override
+    public void onCreate() {
+        super.onCreate();
+
+        // Restore persisted subtitle records before accepting audio.
+        subtitleRecords = new SubtitleRecordManager(
+                getApplicationContext()
+        );
+
+        Log.i(TAG,
+                "Subtitle records restored: "
+                        + subtitleRecords.getAll().size());
+    }
+    
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null
@@ -863,6 +876,12 @@ public final class LiveSubAudioService extends Service {
     @Override
     public void onDestroy() {
         requestStop(false);
+
+        if (subtitleRecords != null) {
+            subtitleRecords.close();
+            subtitleRecords = null;
+        }
+
         super.onDestroy();
     }
 
