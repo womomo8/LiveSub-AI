@@ -9,17 +9,18 @@ import java.nio.ByteOrder;
 /**
  * LiveSub AI 跨进程 PCM16 共享内存通道。
  *
- * 采用单帧缓冲区：
- * 1. 采集进程创建共享内存并建立读写映射。
- * 2. 核心进程通过 Binder 接收 SharedMemory 并建立只读映射。
- * 3. 采集进程写入一帧 PCM。
- * 4. 采集进程同步调用 Binder 通知核心进程。
- * 5. 核心进程读取并复制 PCM 后返回。
- * 6. 采集进程收到返回后才允许写入下一帧。
+ * 正式数据方向：
+ * 1. 核心进程创建共享内存并建立只读映射。
+ * 2. 核心进程通过 Binder 将 SharedMemory 传给采集进程。
+ * 3. 采集进程建立读写映射。
+ * 4. 采集进程写入一帧 PCM。
+ * 5. 采集进程同步通知核心进程读取。
+ * 6. 核心进程复制 PCM 后返回。
+ * 7. 采集进程收到返回后才允许写入下一帧。
  *
  * PCM 数据不通过 Binder 传输。
  *
- * 本类只负责共享内存和 PCM 数据读写，
+ * 本类只负责共享内存及 PCM 数据读写，
  * 不负责会话身份、时间轴和音频队列管理。
  */
 public final class SharedPcmBuffer implements AutoCloseable {
@@ -34,7 +35,18 @@ public final class SharedPcmBuffer implements AutoCloseable {
     private final SharedMemory sharedMemory;
     private final ByteBuffer mappedBuffer;
     private final int capacityShorts;
+
+    /**
+     * 当前进程是否具有写入映射。
+     */
     private final boolean writable;
+
+    /**
+     * 当前进程是否为共享内存创建者。
+     *
+     * 只有创建者可以通过 Binder 传递共享内存句柄。
+     */
+    private final boolean owner;
 
     private volatile boolean closed;
 
@@ -42,17 +54,69 @@ public final class SharedPcmBuffer implements AutoCloseable {
             SharedMemory sharedMemory,
             ByteBuffer mappedBuffer,
             int capacityShorts,
-            boolean writable) {
+            boolean writable,
+            boolean owner) {
 
         this.sharedMemory = sharedMemory;
         this.mappedBuffer = mappedBuffer.order(ByteOrder.LITTLE_ENDIAN);
         this.capacityShorts = capacityShorts;
         this.writable = writable;
+        this.owner = owner;
         this.closed = false;
     }
 
     /**
-     * 创建采集进程使用的读写共享内存。
+     * 创建核心进程使用的共享内存。
+     *
+     * 核心进程持有只读映射。
+     * 创建完成后，通过 getSharedMemoryForTransfer()
+     * 将共享内存句柄传递给采集进程。
+     */
+    public static SharedPcmBuffer createReaderOwner(
+            String name,
+            int capacityShorts) throws Exception {
+
+        validateCapacity(capacityShorts);
+
+        int byteCapacity =
+                capacityShorts * BYTES_PER_SAMPLE;
+
+        SharedMemory memory = null;
+
+        try {
+            memory = SharedMemory.create(
+                    name == null ? "LiveSub-PCM" : name,
+                    byteCapacity
+            );
+
+            ByteBuffer mapped = memory.mapReadOnly();
+
+            if (mapped.capacity() < byteCapacity) {
+                throw new IllegalStateException(
+                        "Shared memory mapping is too small");
+            }
+
+            return new SharedPcmBuffer(
+                    memory,
+                    mapped,
+                    capacityShorts,
+                    false,
+                    true
+            );
+
+        } catch (Throwable error) {
+            closeMemory(memory);
+            rethrow(error);
+            throw new IllegalStateException("Unreachable");
+        }
+    }
+
+    /**
+     * 创建读写共享内存。
+     *
+     * 保留原有方法，供需要由当前进程创建写端的场景使用。
+     * 正式系统音频跨进程链路应使用：
+     * createReaderOwner() + openWriter()。
      */
     public static SharedPcmBuffer createWriter(
             String name,
@@ -60,57 +124,92 @@ public final class SharedPcmBuffer implements AutoCloseable {
 
         validateCapacity(capacityShorts);
 
-        long byteCapacity =
-                (long) capacityShorts * BYTES_PER_SAMPLE;
-
-        if (byteCapacity > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException(
-                    "Shared PCM buffer is too large");
-        }
+        int byteCapacity =
+                capacityShorts * BYTES_PER_SAMPLE;
 
         SharedMemory memory = null;
 
         try {
             memory = SharedMemory.create(
                     name == null ? "LiveSub-PCM" : name,
-                    (int) byteCapacity
+                    byteCapacity
             );
 
             ByteBuffer mapped = memory.mapReadWrite();
 
             if (mapped.capacity() < byteCapacity) {
                 throw new IllegalStateException(
-                        "Shared memory mapping is smaller than requested");
+                        "Shared memory mapping is too small");
             }
 
             return new SharedPcmBuffer(
                     memory,
                     mapped,
                     capacityShorts,
+                    true,
                     true
             );
 
         } catch (Throwable error) {
-            if (memory != null) {
-                try {
-                    memory.close();
-                } catch (Throwable ignored) {
-                }
-            }
-
-            if (error instanceof Exception) {
-                throw (Exception) error;
-            }
-
-            throw new RuntimeException(error);
+            closeMemory(memory);
+            rethrow(error);
+            throw new IllegalStateException("Unreachable");
         }
     }
 
     /**
-     * 在核心进程中打开通过 Binder 收到的共享内存。
+     * 在采集进程中打开核心进程传入的共享内存。
      *
-     * sharedMemory 必须是采集进程创建并传递过来的
-     * SharedMemory Parcelable 实例。
+     * 采集进程建立读写映射。
+     * 传入对象由当前实例接管并负责关闭。
+     */
+    public static SharedPcmBuffer openWriter(
+            SharedMemory sharedMemory,
+            int capacityShorts) throws Exception {
+
+        validateCapacity(capacityShorts);
+
+        if (sharedMemory == null) {
+            throw new IllegalArgumentException(
+                    "SharedMemory is null");
+        }
+
+        long requiredBytes =
+                (long) capacityShorts * BYTES_PER_SAMPLE;
+
+        try {
+            if (sharedMemory.getSize() < requiredBytes) {
+                throw new IllegalArgumentException(
+                        "Shared memory capacity is insufficient");
+            }
+
+            ByteBuffer mapped = sharedMemory.mapReadWrite();
+
+            if (mapped.capacity() < requiredBytes) {
+                throw new IllegalStateException(
+                        "Shared memory mapping is too small");
+            }
+
+            return new SharedPcmBuffer(
+                    sharedMemory,
+                    mapped,
+                    capacityShorts,
+                    true,
+                    false
+            );
+
+        } catch (Throwable error) {
+            closeMemory(sharedMemory);
+            rethrow(error);
+            throw new IllegalStateException("Unreachable");
+        }
+    }
+
+    /**
+     * 打开共享内存的只读映射。
+     *
+     * 保留原有方法，供接收共享内存句柄后建立只读映射使用。
+     * 正式核心进程创建端应使用 createReaderOwner()。
      */
     public static SharedPcmBuffer openReader(
             SharedMemory sharedMemory,
@@ -143,48 +242,43 @@ public final class SharedPcmBuffer implements AutoCloseable {
                     sharedMemory,
                     mapped,
                     capacityShorts,
+                    false,
                     false
             );
 
         } catch (Throwable error) {
-            try {
-                sharedMemory.close();
-            } catch (Throwable ignored) {
-            }
-
-            if (error instanceof Exception) {
-                throw (Exception) error;
-            }
-
-            throw new RuntimeException(error);
+            closeMemory(sharedMemory);
+            rethrow(error);
+            throw new IllegalStateException("Unreachable");
         }
     }
 
     /**
-     * 获取需要通过 Binder 传递给核心进程的共享内存对象。
+     * 获取需要通过 Binder 传递的共享内存对象。
      *
-     * 只允许写入端调用。
-     * 不得在传递后提前关闭本地共享内存。
+     * 只有创建者可以调用。
+     * 调用后不能提前关闭本地共享内存。
      */
     public synchronized SharedMemory getSharedMemoryForTransfer() {
 
         ensureOpen();
 
-        if (!writable) {
+        if (!owner) {
             throw new IllegalStateException(
-                    "Reader cannot transfer shared memory");
+                    "Only the shared memory owner can transfer it");
         }
 
         return sharedMemory;
     }
 
     /**
-     * 将一帧 PCM16 写入共享内存。
+     * 写入一帧 PCM16。
      *
      * sampleCount 表示每声道采样帧数。
      * pcm16.length 必须等于 sampleCount * channels。
      *
-     * 写入完成后，调用方才能通知核心进程读取。
+     * 调用方必须在写入完成后，
+     * 再同步通知核心进程读取。
      */
     public synchronized void write(
             short[] pcm16,
@@ -220,10 +314,8 @@ public final class SharedPcmBuffer implements AutoCloseable {
     /**
      * 从共享内存读取一帧 PCM16。
      *
-     * 返回独立数组，调用方可以安全地交给现有
-     * AudioFrame 和 BoundedAudioFrameQueue。
-     *
-     * 本方法不改变共享内存中的数据。
+     * 返回独立数组，可以安全交给现有 AudioFrame
+     * 和 BoundedAudioFrameQueue。
      */
     public synchronized short[] read(
             int sampleCount,
@@ -271,6 +363,10 @@ public final class SharedPcmBuffer implements AutoCloseable {
 
     public boolean isWritable() {
         return writable;
+    }
+
+    public boolean isOwner() {
+        return owner;
     }
 
     public boolean isClosed() {
@@ -328,11 +424,36 @@ public final class SharedPcmBuffer implements AutoCloseable {
         }
     }
 
+    private static void closeMemory(SharedMemory memory) {
+
+        if (memory == null) {
+            return;
+        }
+
+        try {
+            memory.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void rethrow(Throwable error)
+            throws Exception {
+
+        if (error instanceof Exception) {
+            throw (Exception) error;
+        }
+
+        if (error instanceof Error) {
+            throw (Error) error;
+        }
+
+        throw new RuntimeException(error);
+    }
+
     /**
-     * 释放映射和本进程持有的共享内存句柄。
+     * 释放当前进程的映射和共享内存句柄。
      *
-     * 必须先停止音频读写和跨进程回调，
-     * 再调用 close()。
+     * 必须先停止读写和跨进程回调，再调用 close()。
      */
     @Override
     public synchronized void close() {
@@ -348,9 +469,6 @@ public final class SharedPcmBuffer implements AutoCloseable {
         } catch (Throwable ignored) {
         }
 
-        try {
-            sharedMemory.close();
-        } catch (Throwable ignored) {
-        }
+        closeMemory(sharedMemory);
     }
 }
