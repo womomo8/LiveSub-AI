@@ -447,25 +447,35 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     @Override
     public void close() {
         synchronized (stateLock) {
-            if (closed) {
-                return;
+            if (!closed) {
+                closed = true;
+                acceptingAudio = false;
+                acceptedSessionId = null;
+                acceptedTimelineSegmentId = null;
+                pendingDiscontinuityCommand = null;
+
+                commands.add(new CloseCommand());
             }
-
-            closed = true;
-            acceptingAudio = false;
-            acceptedSessionId = null;
-            acceptedTimelineSegmentId = null;
-            pendingDiscontinuityCommand = null;
-
-            commands.add(new CloseCommand());
         }
 
-        if (Thread.currentThread() != worker) {
+        if (Thread.currentThread() == worker) {
+            return;
+        }
+
+        // 即使调用前已经带有中断标记，也必须等待 worker 退出。
+        boolean interrupted = Thread.interrupted();
+
+        while (worker.isAlive()) {
             try {
                 worker.join();
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
+            } catch (InterruptedException error) {
+                interrupted = true;
             }
+        }
+
+        // 工作线程真正退出后，再恢复调用线程的中断标记。
+        if (interrupted) {
+            Thread.currentThread().interrupt();
         }
     }
 
