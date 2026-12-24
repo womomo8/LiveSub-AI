@@ -1,9 +1,10 @@
+
 package com.womomo8.livesub.audio;
 
 /**
  * 原始音频采样位置与 Android elapsedRealtime 之间的时间锚点。
  *
- * 当前实现使用 AudioRecord.read() 返回时间估算块首时间。
+ * 当前实现使用音频读取完成时间估算块首时间。
  * 不将读取完成时间冒充硬件采样时间。
  */
 public final class AudioTimelineAnchor {
@@ -82,12 +83,14 @@ public final class AudioTimelineAnchor {
     }
 
     /**
-     * 根据 AudioRecord.read() 返回后的时间建立估算锚点。
+     * 根据音频读取完成时间建立估算锚点。
      *
      * estimatedStart =
      * readCompletedTime - sampleCount / sampleRate
      *
      * 此方法不生成硬件精确时间锚点。
+     *
+     * 传入的时间段 ID 必须与原始 AudioFrame 完全一致。
      */
     public static AudioTimelineAnchor fromReadCompletion(
             AudioFrame frame,
@@ -103,6 +106,22 @@ public final class AudioTimelineAnchor {
                     "timelineSegmentId");
         }
 
+        if (frame.timelineSegmentId == null
+                || !frame.timelineSegmentId.equals(
+                        timelineSegmentId)) {
+            throw new IllegalArgumentException(
+                    "AudioFrame timelineSegmentId mismatch");
+        }
+
+        if (frame.sessionId == null
+                || frame.sessionId.length() == 0
+                || frame.sourceId == null
+                || frame.sourceId.length() == 0
+                || frame.generation < 0L) {
+            throw new IllegalArgumentException(
+                    "Invalid audio identity");
+        }
+
         if (frame.sampleRate <= 0
                 || frame.sampleCount <= 0
                 || frame.sourceSampleFrameIndex < 0L
@@ -110,6 +129,12 @@ public final class AudioTimelineAnchor {
 
             throw new IllegalArgumentException(
                     "Invalid audio timeline information");
+        }
+
+        if (frame.sourceSampleFrameIndex
+                > Long.MAX_VALUE - frame.sampleCount) {
+            throw new IllegalArgumentException(
+                    "Source sample position overflow");
         }
 
         long durationUs =
@@ -138,13 +163,23 @@ public final class AudioTimelineAnchor {
     }
 
     /**
-     * 判断锚点是否具有可用的采样位置和时间信息。
+     * 判断锚点是否具有完整且可用的身份、
+     * 采样位置和时间信息。
      */
     public boolean isUsable() {
-        return sampleRate > 0
+        return sessionId != null
+                && sessionId.length() > 0
+                && generation >= 0L
+                && sourceId != null
+                && sourceId.length() > 0
+                && timelineSegmentId != null
+                && timelineSegmentId.length() > 0
+                && sampleRate > 0
                 && sampleFrameIndex >= 0L
                 && elapsedRealtimeUs >= 0L
-                && anchorQuality != AnchorQuality.UNAVAILABLE;
+                && anchorQuality != null
+                && anchorQuality != AnchorQuality.UNAVAILABLE
+                && uncertaintyUs >= UNKNOWN_TIME_US;
     }
 
     /**
