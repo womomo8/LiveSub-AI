@@ -109,18 +109,25 @@ PCM 数据只在短期内保存在内存缓冲区中，用于实时统计。
 
 ## 三、构建方式
 
-### 3.1 GitHub Actions 自动构建
+### 3.1 GitHub Actions 手动构建
 
 当前正式工作流文件：
 
 `.github/workflows/audio-policy-test.yml`
 
-工作流在以下文件发生推送时触发：
+本工作流仅支持手动启动。
 
-- `tools/AudioPolicyTest/` 下的文件。
-- `.github/workflows/audio-policy-test.yml`。
+提交代码、修改文档或上传文件都不会自动触发 APK 构建。
 
-也可以在 GitHub Actions 页面手动启动工作流。
+手动构建步骤：
+
+1. 打开 GitHub 仓库。
+2. 进入 Actions 页面。
+3. 选择 `Build AudioPolicy diagnostic APK`。
+4. 点击 `Run workflow`。
+5. 确认分支后启动构建。
+
+只有需要验证诊断工具 APK 时，才手动启动构建。
 
 构建环境：
 
