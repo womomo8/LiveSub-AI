@@ -6,7 +6,7 @@
 - 文档性质：实施阶段补充记录
 - 适用设备：CM311-1SA / S905L3A-B
 - 适用架构：ARCHITECTURE.md 2.0
-- 关联文件：README.md、ARCHITECTURE.md、ARCHITECTURE_DECISIONS.md、ROADMAP.md、TECHNICAL_DESIGN.md
+- 关联文件：README.md、ARCHITECTURE.md、CORE_DATA_CONTRACTS.md、ROADMAP.md、AI_DEVELOPMENT_RULES.md
 
 ---
 
@@ -14,7 +14,7 @@
 
 本文档用于记录 LiveSub AI 当前实施阶段的实际验证结果、技术研究结论、待解决风险和下一步工作。
 
-本文档是现有五份正式项目文档的实施补充，不替代、不覆盖现有架构设计和架构决策。
+本文档是项目实施阶段的补充记录，不属于核心架构或核心数据契约文件，不替代、不覆盖 ARCHITECTURE.md、CORE_DATA_CONTRACTS.md 和 ROADMAP.md。所有实施工作必须遵守 AI_DEVELOPMENT_RULES.md。
 
 所有技术结论必须区分：
 
@@ -311,7 +311,7 @@ LiveSub AI 可以复用 VoxNexus 成熟的翻译核心，但不能要求用户�
 2. 分析影响范围。
 3. 检查接口兼容性。
 4. 检查 Android 9、ARM32 和 2GB RAM 约束。
-5. 按 ADR-017 的流程提出正式架构变更。
+5. 按 AI_DEVELOPMENT_RULES.md 第九节规定的变更纪律提出正式架构变更，并在获得确认前暂停相关实施。
 6. 更新相关正式文档。
 7. 审查通过后再实施。
 
