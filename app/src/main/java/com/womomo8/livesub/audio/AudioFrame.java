@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.audio;
 
 /**
@@ -9,8 +10,16 @@ package com.womomo8.livesub.audio;
  * sampleCount is the number of sample frames per channel.
  * sourceSampleFrameIndex is the first sample-frame position
  * within the current continuous source timeline.
+ *
+ * timelineSegmentId identifies the continuous audio timeline
+ * to which this frame belongs.
  */
 public final class AudioFrame {
+
+    public static final String DISCONTINUITY_REASON_NONE = "";
+
+    public static final String DISCONTINUITY_REASON_QUEUE_OVERFLOW =
+            "QUEUE_OVERFLOW_DROP_OLDEST";
 
     public final String sessionId;
     public final long generation;
@@ -31,8 +40,14 @@ public final class AudioFrame {
     /** First sample-frame position in the source timeline. */
     public final long sourceSampleFrameIndex;
 
+    /** Continuous audio timeline identity. */
+    public final String timelineSegmentId;
+
     /** True when this frame starts after a known audio gap. */
     public final boolean discontinuity;
+
+    /** Reason for the discontinuity; empty when there is no discontinuity. */
+    public final String discontinuityReason;
 
     public AudioFrame(
             String sessionId,
@@ -46,9 +61,14 @@ public final class AudioFrame {
             short[] pcm16,
             int sampleCount,
             long sourceSampleFrameIndex,
-            boolean discontinuity) {
+            String timelineSegmentId,
+            boolean discontinuity,
+            String discontinuityReason) {
 
-        if (sessionId == null || sourceId == null) {
+        if (sessionId == null || sessionId.isEmpty()
+                || sourceId == null || sourceId.isEmpty()
+                || timelineSegmentId == null
+                || timelineSegmentId.isEmpty()) {
             throw new IllegalArgumentException("Invalid audio identity");
         }
 
@@ -73,6 +93,16 @@ public final class AudioFrame {
                     "PCM length does not match sampleCount and channels");
         }
 
+        String normalizedReason = discontinuityReason == null
+                ? DISCONTINUITY_REASON_NONE
+                : discontinuityReason;
+
+        if (!discontinuity
+                && !DISCONTINUITY_REASON_NONE.equals(normalizedReason)) {
+            throw new IllegalArgumentException(
+                    "Discontinuity reason requires discontinuity=true");
+        }
+
         this.sessionId = sessionId;
         this.generation = generation;
         this.sourceId = sourceId;
@@ -84,6 +114,37 @@ public final class AudioFrame {
         this.pcm16 = pcm16;
         this.sampleCount = sampleCount;
         this.sourceSampleFrameIndex = sourceSampleFrameIndex;
+        this.timelineSegmentId = timelineSegmentId;
         this.discontinuity = discontinuity;
+        this.discontinuityReason = normalizedReason;
+    }
+
+    /**
+     * Creates a new frame with updated timeline identity and
+     * discontinuity metadata.
+     *
+     * The original AudioFrame is not modified.
+     * PCM data is shared with the original frame.
+     */
+    public AudioFrame copyWithTimelineSegment(
+            String newTimelineSegmentId,
+            boolean newDiscontinuity,
+            String newDiscontinuityReason) {
+
+        return new AudioFrame(
+                sessionId,
+                generation,
+                sourceId,
+                sequence,
+                timestampUs,
+                sampleRate,
+                channels,
+                encoding,
+                pcm16,
+                sampleCount,
+                sourceSampleFrameIndex,
+                newTimelineSegmentId,
+                newDiscontinuity,
+                newDiscontinuityReason);
     }
 }
