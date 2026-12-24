@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.speech;
 
 import com.womomo8.livesub.audio.AudioFrame;
@@ -164,7 +163,15 @@ public final class Pcm16AudioPreprocessor {
      * 兼容旧调用方式。
      */
     public synchronized float[] process(AudioFrame frame) {
-        return processWithMapping(frame, null).samples;
+        if (frame == null) {
+            throw new IllegalArgumentException(
+                    "AudioFrame is null");
+        }
+
+        return processWithMapping(
+                frame,
+                frame.timelineSegmentId
+        ).samples;
     }
 
     /**
@@ -176,10 +183,15 @@ public final class Pcm16AudioPreprocessor {
 
         validateFrame(frame);
 
-        if (timelineSegmentId != null
-                && timelineSegmentId.length() == 0) {
+        if (timelineSegmentId == null
+                || timelineSegmentId.length() == 0) {
             throw new IllegalArgumentException(
                     "timelineSegmentId must not be empty");
+        }
+
+        if (!frame.timelineSegmentId.equals(timelineSegmentId)) {
+            throw new IllegalArgumentException(
+                    "AudioFrame timelineSegmentId does not match mapping identity");
         }
 
         long frameStart = frame.sourceSampleFrameIndex;
