@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
@@ -84,6 +85,13 @@ public final class TranslationCoordinator implements AutoCloseable {
     private final Listener listener;
 
     private final ThreadPoolExecutor executor;
+
+    /*
+     * Signals that the complete close operation has finished,
+     * including executor termination and engine resource release.
+     */
+    private final CountDownLatch closeCompleted =
+            new CountDownLatch(1);
 
     private final Map<String, TranslationTask> tasksBySubtitle =
             new HashMap<>();
@@ -723,60 +731,99 @@ public final class TranslationCoordinator implements AutoCloseable {
      *
      * The subtitle database must remain open until this method
      * returns.
+     *
+     * Concurrent callers wait for the first close operation
+     * to finish completely.
      */
     @Override
     public void close() {
 
+        boolean performClose = false;
+
         synchronized (lock) {
 
-            if (closed) {
-                return;
+            if (!closed) {
+                closed = true;
+                performClose = true;
+
+                cancelAllTasksLocked(
+                        new ArrayList<>()
+                );
+
+                activeSessionId = null;
+                activeGeneration = -1L;
             }
-
-            closed = true;
-
-            cancelAllTasksLocked(
-                    new ArrayList<>()
-            );
-
-            activeSessionId = null;
-            activeGeneration = -1L;
         }
 
         /*
-         * shutdownNow() interrupts the worker and removes queued
-         * tasks. Native inference may not stop immediately, so wait
-         * until the executor has actually terminated before closing
-         * the native engine or allowing its database to be closed.
+         * Only the first caller performs shutdown.
+         * Other callers wait for the complete shutdown signal.
          */
-        executor.shutdownNow();
+        if (!performClose) {
+
+            boolean interrupted = false;
+
+            while (true) {
+                try {
+                    closeCompleted.await();
+                    break;
+                } catch (InterruptedException error) {
+                    interrupted = true;
+                }
+            }
+
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+
+            return;
+        }
 
         boolean interrupted = false;
 
-        while (!executor.isTerminated()) {
-            try {
-                executor.awaitTermination(
-                        1L,
-                        TimeUnit.SECONDS
-                );
-            } catch (InterruptedException error) {
-                interrupted = true;
-            }
-        }
-
         try {
-            engine.close();
-        } catch (Throwable error) {
-            Log.e(TAG,
-                    "Unable to close translation engine",
-                    error);
-        }
 
-        Log.i(TAG,
-                "Translation coordinator closed");
+            /*
+             * shutdownNow() interrupts the worker and removes queued
+             * tasks. Native inference may not stop immediately, so wait
+             * until the executor has actually terminated before closing
+             * the native engine or allowing its database to be closed.
+             */
+            executor.shutdownNow();
 
-        if (interrupted) {
-            Thread.currentThread().interrupt();
+            while (!executor.isTerminated()) {
+                try {
+                    executor.awaitTermination(
+                            1L,
+                            TimeUnit.SECONDS
+                    );
+                } catch (InterruptedException error) {
+                    interrupted = true;
+                }
+            }
+
+            try {
+                engine.close();
+            } catch (Throwable error) {
+                Log.e(TAG,
+                        "Unable to close translation engine",
+                        error);
+            }
+
+            Log.i(TAG,
+                    "Translation coordinator closed");
+
+        } finally {
+
+            /*
+             * Release all concurrent close() callers only after
+             * executor termination and engine cleanup have finished.
+             */
+            closeCompleted.countDown();
+
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
