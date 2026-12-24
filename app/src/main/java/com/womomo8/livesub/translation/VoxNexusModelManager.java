@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.translation;
 
 import android.content.ContentResolver;
@@ -9,6 +10,8 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.StampedLock;
 
 /**
  * Manages the local VoxNexus GGUF translation model.
@@ -39,7 +42,32 @@ public final class VoxNexusModelManager {
      */
     private static final Object IMPORT_LOCK = new Object();
 
+    /* Protects the model file from replacement while an engine uses it. */
+    private static final StampedLock MODEL_ACCESS_LOCK = new StampedLock();
+
     private VoxNexusModelManager() {
+    }
+
+    /** Acquires a lease that prevents model replacement until released. */
+    public static ModelUseLease acquireModelUse() {
+        long stamp = MODEL_ACCESS_LOCK.readLock();
+        return new ModelUseLease(stamp);
+    }
+
+    public static final class ModelUseLease implements AutoCloseable {
+        private final long stamp;
+        private final AtomicBoolean released = new AtomicBoolean(false);
+
+        private ModelUseLease(long stamp) {
+            this.stamp = stamp;
+        }
+
+        @Override
+        public void close() {
+            if (released.compareAndSet(false, true)) {
+                MODEL_ACCESS_LOCK.unlockRead(stamp);
+            }
+        }
     }
 
     /**
@@ -83,20 +111,21 @@ public final class VoxNexusModelManager {
      */
     public static boolean hasValidModel(Context context) {
 
+        long stamp = MODEL_ACCESS_LOCK.readLock();
         try {
-            return isValidModelFile(
-                    getModelFile(context)
-            );
+            return isValidModelFile(getModelFile(context));
         } catch (IOException error) {
             return false;
+        } finally {
+            MODEL_ACCESS_LOCK.unlockRead(stamp);
         }
     }
 
     /**
      * Imports a model from an Android content URI.
      *
-     * The caller must ensure that no native translation
-     * engine is currently using the existing model file.
+     * The model-use write lock prevents replacement while a native
+     * engine holds a model-use lease.
      *
      * The source URI is read immediately, so persistent
      * URI permission is not required after import.
@@ -119,11 +148,16 @@ public final class VoxNexusModelManager {
             );
         }
 
-        synchronized (IMPORT_LOCK) {
-            return importModelLocked(
-                    context.getApplicationContext(),
-                    sourceUri
-            );
+        long stamp = MODEL_ACCESS_LOCK.writeLock();
+        try {
+            synchronized (IMPORT_LOCK) {
+                return importModelLocked(
+                        context.getApplicationContext(),
+                        sourceUri
+                );
+            }
+        } finally {
+            MODEL_ACCESS_LOCK.unlockWrite(stamp);
         }
     }
 
