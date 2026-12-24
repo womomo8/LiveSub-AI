@@ -825,64 +825,79 @@ public final class TranslationCoordinator implements AutoCloseable {
 
         boolean interrupted = false;
 
-        try {
-            /*
-             * Cancellation has already been requested above. Interrupt
-             * queued/running Java work, then wait until no worker can
-             * access SubtitleRecordManager.
-             */
-            try {
-                executor.shutdownNow();
-            } catch (Throwable shutdownError) {
-                Log.e(TAG,
-                        "shutdownNow failed; attempting orderly shutdown",
-                        shutdownError);
-                executor.shutdown();
+        /*
+         * Keep retrying shutdown until the executor confirms termination.
+         * A shutdown API failure must never release closeCompleted while
+         * a worker may still be using SubtitleRecordManager.
+         */
+        while (!executor.isTerminated()) {
+
+            if (!executor.isShutdown()) {
+                boolean shutdownRequested = false;
+
+                try {
+                    executor.shutdownNow();
+                    shutdownRequested = true;
+
+                } catch (Throwable shutdownError) {
+                    Log.e(TAG,
+                            "shutdownNow failed; attempting orderly shutdown",
+                            shutdownError);
+                }
+
+                if (!shutdownRequested) {
+                    try {
+                        executor.shutdown();
+                        shutdownRequested = true;
+
+                    } catch (Throwable fallbackError) {
+                        Log.e(TAG,
+                                "Executor shutdown request failed; will retry",
+                                fallbackError);
+                    }
+                }
             }
 
-            /*
-             * Do not time out and do not release closeCompleted early.
-             * If native inference cannot be stopped, the caller remains
-             * waiting on this background shutdown thread and the database
-             * must remain open. This is safer than a use-after-close race.
-             */
-            while (!executor.isTerminated()) {
+            try {
+                executor.awaitTermination(1L, TimeUnit.SECONDS);
+
+            } catch (InterruptedException error) {
+                interrupted = true;
+
+            } catch (Throwable waitError) {
+                Log.e(TAG,
+                        "Unable to await translation executor termination; retrying",
+                        waitError);
+
                 try {
-                    executor.awaitTermination(1L, TimeUnit.SECONDS);
+                    Thread.sleep(1000L);
                 } catch (InterruptedException error) {
                     interrupted = true;
                 }
             }
-
-            /*
-             * The worker is now fully terminated. It can no longer call
-             * the engine or access subtitle records, so native resources
-             * may be released safely.
-             */
-            try {
-                engine.close();
-            } catch (Throwable error) {
-                Log.e(TAG,
-                        "Unable to close translation engine",
-                        error);
-            }
-
-            Log.i(TAG, "Translation coordinator close completed");
-
-        } finally {
-            /*
-             * This latch is the contract with Service shutdown:
-             * count it down only after executor termination and the
-             * engine-close attempt. Never signal completion while a
-             * translation worker may still use the database.
-             */
-            closeCompleted.countDown();
-
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
         }
-    }
+
+        /*
+         * The executor has positively reported termination.
+         */
+        try {
+            engine.close();
+        } catch (Throwable error) {
+            Log.e(TAG,
+                    "Unable to close translation engine",
+                    error);
+        }
+
+        Log.i(TAG, "Translation coordinator close completed");
+
+        /*
+         * Signal completion only after executor termination.
+         */
+        closeCompleted.countDown();
+
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
 
     private static final class TranslationTask {
 
