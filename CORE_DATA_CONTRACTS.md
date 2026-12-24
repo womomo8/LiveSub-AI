@@ -1,6 +1,6 @@
 LiveSub AI — 核心数据契约
 
-版本：2.0
+版本：2.1
 文档性质：核心数据契约
 适用范围：LiveSub AI 的音频输入、音频预处理、语音识别、时间轴处理、字幕记录、离线翻译及后续播放器接入。
 
@@ -17,17 +17,31 @@ LiveSub AI — 核心数据契约
 
 1.1 事实依据优先级
 
-涉及已有实现的数据结构和接口时，必须遵循以下优先级：
+不同模块使用各自对应的权威实现作为依据：
+
+LiveSub 自身音频、ASR、时间轴和字幕数据体系：
 
 1. LiveSub AI 测试版实际源码及其数据类。
-2. 独立项目 VoxNexus-TV-Translator 的实际引擎、JNI 和模型实现。
-3. LiveSub 对上述实现的封装和集成代码。
-4. 本文件中的统一逻辑约定。
-5. 尚未实现的后续扩展设计。
+2. 已确认的 LiveSub 架构和数据契约。
+3. 尚未实现的后续扩展设计。
 
-不得为了维持旧文档中的描述而改变实际代码已经确定的数据语义。
+VoxNexus 翻译引擎及其模型、原生推理实现：
 
-不得将规划中的类型、字段、接口或行为描述为测试版已经实现。
+1. VoxNexus-TV-Translator 项目的实际源码。
+2. VoxNexus 项目实际使用的原生推理引擎及其配置。
+3. VoxNexus 项目实际使用的 JNI 方法、参数、返回值、回调、取消和资源释放方式。
+4. LiveSub 对 VoxNexus 实现的集成。
+
+翻译引擎部分必须遵循以下原则：
+
+- VoxNexus 是翻译引擎实现的唯一权威依据。
+- LiveSub 按照 VoxNexus 的实现方式集成和使用。
+- 不得因为 LiveSub 当前测试版存在另一种封装，就把该封装当成 VoxNexus 的接口标准。
+- 不得另行设计一套平行的 JNI 推理接口，再通过多层转发调用 VoxNexus。
+- 不得擅自改变 VoxNexus 的推理参数、调用语义、回调语义和资源生命周期。
+- 如果 Android 包名、Java 类名等宿主绑定信息需要调整，只允许进行必要的绑定适配，不得借此改变原有推理接口及其行为。
+
+LiveSub 自己负责产品层面的字幕任务、字幕记录、模型文件管理和应用生命周期，但这些职责不构成重新定义 VoxNexus 推理引擎的理由。
 
 1.2 数据契约范围
 
@@ -43,7 +57,7 @@ LiveSub AI — 核心数据契约
 - 时间轴增强结果；
 - 字幕记录；
 - 翻译任务与结果；
-- VoxNexus 模型及 JNI 接口；
+- VoxNexus 模型及原生推理调用；
 - Sherpa-ONNX 模型资源；
 - 模型使用租约；
 - 后续播放器输入的数据边界。
@@ -744,24 +758,30 @@ Token 数据无效不得使有效英文识别文本失效。
 
 11.1 翻译语言
 
-当前协调器使用：
+当前 VoxNexus 推理方向为：
 
 参数| 值
 源语言| "en"
 目标语言| "zh-Hans"
 
-11.2 Engine 接口
+语言方向以 VoxNexus 实际推理实现为准。
 
-当前翻译引擎抽象接口的核心调用为：
+LiveSub 不得擅自改变其语言标识或将语言参数重复定义为另一套 native 推理接口。
 
-"translate(sourceText, sourceLanguage, targetLanguage)"
+11.2 翻译调用职责
 
-并提供：
+翻译任务负责：
 
-- "cancel()"
-- "close()"
+- 选择需要翻译的英文字幕；
+- 绑定字幕记录及版本；
+- 调用 VoxNexus；
+- 接收翻译进度；
+- 接收最终翻译结果；
+- 处理取消和失败；
+- 验证结果有效性；
+- 将最终译文写回字幕记录。
 
-引擎负责翻译推理，不负责字幕记录、字幕持久化和字幕显示。
+翻译任务不负责重新实现 VoxNexus 的推理算法。
 
 11.3 任务关联字段
 
@@ -776,6 +796,8 @@ Token 数据无效不得使有效英文识别文本失效。
 "sourceText"| 本次翻译使用的英文原文
 "sourceLanguage"| 源语言
 "targetLanguage"| 目标语言
+
+以上是 LiveSub 字幕任务的数据关联信息，不是 VoxNexus JNI 参数定义。
 
 11.4 任务提交条件
 
@@ -832,10 +854,10 @@ Token 数据无效不得使有效英文识别文本失效。
 关闭协调器时必须：
 
 1. 停止接受新任务；
-2. 处理已提交任务；
-3. 等待翻译工作线程结束；
-4. 关闭翻译引擎；
-5. 释放引擎持有的模型使用租约。
+2. 按任务状态处理已提交任务；
+3. 等待正在执行的翻译调用实际结束；
+4. 按 VoxNexus 的资源释放要求关闭原生上下文；
+5. 释放 LiveSub 持有的模型使用租约。
 
 字幕数据库必须在协调器完成关闭之前保持可用。
 
@@ -843,9 +865,11 @@ Token 数据无效不得使有效英文识别文本失效。
 
 十二、VoxNexus 离线翻译模型
 
-LiveSub 使用 VoxNexus 的本地 GGUF 翻译模型。
+LiveSub 的翻译模型、模型参数和原生推理实现以 VoxNexus-TV-Translator 项目为准。
 
-VoxNexus-TV-Translator 是独立维护的翻译项目。LiveSub 复用其 C++ 推理技术和 JNI 调用方式，但不要求最终用户额外安装 VoxNexus APK。
+LiveSub 应跟随 VoxNexus 的模型与推理实现，不得另行创建一套不同的模型配置标准。
+
+VoxNexus 是独立维护的项目，但其翻译引擎作为 LiveSub 内部模块集成。最终用户只需安装 LiveSub，不需要另外安装或运行 VoxNexus APK。
 
 12.1 模型文件
 
@@ -873,133 +897,266 @@ VoxNexus-TV-Translator 是独立维护的翻译项目。LiveSub 复用其 C++ �
 
 更新 LiveSub APK 不意味着必须重新下载模型。
 
-12.2 LiveSub 模型路径
+模型文件、版本、校验信息和推理参数应与 VoxNexus 项目保持一致。
 
-当前 LiveSub 模型管理器使用：
+12.2 模型路径与文件管理
 
-"files/models/voxnexus/VoxNexus-MT-0.6B-Q4_0.gguf"
+LiveSub 负责模型在 LiveSub 应用私有目录中的存储和生命周期管理。
 
-其中 "files" 指应用私有目录。
-
-实际完整路径由 Android "Context.getFilesDir()" 确定。
-
-模型管理器通过 "getModelFile()" 返回规范化文件路径。
+模型最终路径由 LiveSub 的模型管理功能提供，并以本地文件路径传给 VoxNexus 原生加载方法。
 
 不得将 "content://" URI 直接传给 native 引擎。
 
+LiveSub 的模型管理必须保证：
+
+- 模型文件在 native 加载前已经完整落盘；
+- 模型路径真实有效；
+- 模型在 native context 使用期间保持可用；
+- 模型替换不得破坏正在运行的推理；
+- native context 释放后才能解除模型使用保护。
+
+LiveSub 可以根据自身应用环境实现下载、导入、私有目录保存和模型使用租约，但不得改变 VoxNexus 对模型文件的要求。
+
 12.3 模型文件检查
 
-当前模型管理器检查：
+模型文件检查必须遵循 VoxNexus 项目实际实现。
 
-- 文件是否存在；
-- 文件是否可读取；
-- 文件长度是否至少包含 GGUF 文件头；
-- 前四个字节是否为 "GGUF"。
-
-GGUF magic 检查只能证明文件具有有效的基本文件头。
+GGUF 文件头检查只能证明文件具有有效的基本文件头。
 
 它不代表完整模型结构已经验证，也不代表 native 推理一定能够成功加载。
 
+不得把文件存在或 GGUF magic 检查等同于模型加载成功。
+
 12.4 模型导入与替换
 
-当前模型管理器使用：
+LiveSub 的模型导入和替换必须保证 native 引擎不会读取正在被覆盖或移动的文件。
 
-- ".importing" 临时文件；
-- ".previous" 备份文件；
-- 有界复制缓冲区；
-- 文件同步；
-- GGUF 文件头检查；
-- rename 切换；
-- 失败时恢复旧模型。
+模型管理应提供必要的临时文件、备份、校验、切换和失败恢复机制。
 
-不得把这套流程描述为所有文件系统环境下都绝对原子。
+不得把文件替换流程描述为所有文件系统环境下都绝对原子。
 
-替换失败时应尽可能保留旧模型和备份文件。
+模型替换失败时，应尽可能保留旧模型和可恢复的备份。
 
-12.5 模型使用租约
+12.5 模型使用生命周期
 
-"VoxNexusModelManager.ModelUseLease" 用于保护正在被 native 引擎使用的模型文件。
+模型加载、推理和释放必须遵循 VoxNexus 的原生上下文生命周期。
 
-模型加载前取得租约。
+LiveSub 可以使用自己的 "ModelUseLease" 管理模型文件访问权，但不得改变 VoxNexus 原生引擎的加载、使用和释放顺序。
 
-引擎关闭 native context 后才释放租约。
+必须保证：
 
-模型导入和替换必须遵守模型访问锁。
+1. 模型文件准备完成；
+2. 模型使用保护生效；
+3. 调用 VoxNexus 原生模型加载方法；
+4. 原生 context 成功建立后才能执行翻译；
+5. 所有使用该 context 的翻译调用结束；
+6. 调用 VoxNexus 原生关闭方法；
+7. native context 释放完成；
+8. 释放模型使用保护。
 
-模型文件不能在 native context 仍使用期间被替换。
+不得在 native context 仍然使用模型文件时替换或删除模型。
 
 ---
 
-十三、VoxNexus JNI 引擎接口
+十三、VoxNexus 原生推理与 JNI 调用
 
-LiveSub 使用自己的 JNI 共享库：
+本节以 VoxNexus-TV-Translator 项目实际源码为唯一技术依据。
 
-"livesub_voxnexus"
+LiveSub 必须按照 VoxNexus 的方式集成原生推理实现。
 
-它复用 VoxNexus 的 C++ 推理引擎，不复用独立应用的 Activity 或界面。
+不得另行设计一套平行 JNI 推理接口。
 
-13.1 LiveSub JNI 方法
+13.1 原生实现来源
 
-当前 LiveSub 封装的 native 方法为：
+VoxNexus 项目的原生实现包括：
 
-方法| Java 返回类型| 含义
-"nativeLoad(String modelPath)"| void| 加载模型并初始化 native context
-"nativeTranslate(String sourceText, String sourceLanguage, String targetLanguage)"| String| 执行翻译并返回译文
-"nativeCancel()"| void| 请求取消当前翻译
-"nativeClose()"| void| 释放 native context
+- Java 层 native 方法声明；
+- JNI 原生方法绑定；
+- C++ 推理上下文管理；
+- VoxNexus MT 推理引擎调用；
+- 流式进度回调；
+- 取消请求；
+- 原生上下文释放。
 
-这些是 LiveSub 自身的 JNI 方法签名。
+LiveSub 应复用 VoxNexus 的原生实现及其调用语义。
 
-不得将独立 VoxNexus APK 中的 JNI 方法签名直接当作 LiveSub 的 Java 接口。
+不复用的是独立应用的 Activity 界面、独立应用的交互页面和应用级 UI 逻辑。
 
-13.2 引擎上下文
+13.2 VoxNexus 原生库
 
-C++ 层使用 VoxNexus native context 管理推理模型。
+VoxNexus 当前 Java 层加载：
 
-上下文初始化成功后才能执行翻译。
+"System.loadLibrary("vox_jni")"
 
-同一时间不允许重复创建多个互相冲突的全局 native context。
+对应原生库名称：
 
-13.3 翻译方向
+"vox_jni"
 
-当前翻译方向为：
+LiveSub 集成时应沿用 VoxNexus 原生库的构建和加载实现，不得无必要地重新实现推理层。
 
-- 英文："en"
-- 简体中文："zh-Hans"
+如果因 LiveSub 工程的库命名或构建布局需要调整，必须保证实际加载的仍是同一套 VoxNexus 原生推理实现，而不是另建推理实现。
 
-独立 VoxNexus 的 native 推理调用使用这两个语言标识。
+13.3 VoxNexus JNI 方法
 
-LiveSub Java 层将语言参数传给自己的 JNI 封装，由封装转交给 native 推理引擎。
+VoxNexus 当前 Java 层声明：
 
-13.4 流式回调
+方法| Java 返回类型| 参数| 含义
+"nativeLoad(String path)"| String| 模型文件路径| 加载模型并初始化原生 context
+"nativeTranslate(String text, MainActivity callbackTarget)"| String| 英文文本、回调对象| 执行流式翻译并返回最终结果
+"nativeCancel()"| void| 无| 请求取消当前翻译
+"nativeClose()"| void| 无| 释放原生 context
 
-VoxNexus native 推理接口支持流式进度回调。
+以上是 VoxNexus 项目当前实际 JNI 契约。
 
-回调内容属于生成过程中的部分译文。
+不得将 "nativeLoad" 错写成 "void" 返回类型。
 
-部分译文不等于最终完成结果。
+不得把 "nativeTranslate" 错写成三个字符串参数。
 
-只有 native 翻译调用正常完成并返回最终结果，才能作为正式翻译结果交给协调器保存。
+不得把语言参数当作当前 Java JNI 方法的独立参数。当前 C++ 推理调用固定使用：
 
-回调内容不得直接绕过 "TranslationCoordinator" 修改字幕记录。
+- 源语言："en"
+- 目标语言："zh-Hans"
 
-13.5 取消
+13.4 JNI 绑定关系
 
-取消通过 native 取消接口请求。
+VoxNexus 当前使用 JNI 导出方法名绑定 Java 类：
 
-取消请求与翻译任务的最终结束是两个不同事件。
+"Java_com_womomo8_voxtranslator_MainActivity_nativeLoad"
 
-发出取消请求不代表 native 推理已经结束。
+"Java_com_womomo8_voxtranslator_MainActivity_nativeTranslate"
 
-必须等待翻译调用实际退出后，才能安全释放 native context 和模型资源。
+"Java_com_womomo8_voxtranslator_MainActivity_nativeCancel"
 
-13.6 资源释放
+"Java_com_womomo8_voxtranslator_MainActivity_nativeClose"
 
-native context 关闭前，必须确保没有仍在执行的翻译调用。
+因此，Java 包名和类名属于当前 JNI 静态绑定关系的一部分。
 
-"VoxNexusTranslationEngine.close()" 必须在翻译工作结束后调用。
+LiveSub 集成时必须保证 Java native 声明、JNI 导出符号和实际调用对象一致。
 
-native context 关闭后才能释放模型使用租约。
+如果宿主类名或包名不同，必须对 JNI 绑定进行成套、准确的适配，不能只修改 Java 声明或只修改 C++ 符号。
+
+这种绑定适配不代表重新设计推理接口。方法语义、参数含义、返回值、回调行为和底层推理实现仍以 VoxNexus 为准。
+
+13.5 模型加载
+
+VoxNexus 的 "nativeLoad(String path)"：
+
+- 接收模型文件路径；
+- 管理已有 native context；
+- 使用 VoxNexus 原生推理引擎初始化新 context；
+- 成功时返回 ""OK""；
+- 失败时返回错误信息。
+
+LiveSub 必须按 VoxNexus 的实际返回值语义判断模型加载结果。
+
+不能把方法调用没有抛出 Java 异常视为模型加载成功。
+
+13.6 推理参数
+
+VoxNexus 当前原生加载代码使用：
+
+- "voxnexus_mt_default_params()" 获取默认参数；
+- "n_threads = 0"；
+- "n_threads_batch = 0"；
+- "max_input_tokens = 256"；
+- "max_output_tokens = 256"；
+- "use_mmap = true"。
+
+这些参数属于 VoxNexus 当前推理实现。
+
+LiveSub 应跟随 VoxNexus 的配置，不得在 LiveSub 中另行设置一套相互冲突的推理参数。
+
+如果未来 VoxNexus 项目调整这些参数，LiveSub 应同步采用新的 VoxNexus 实现。
+
+13.7 流式回调
+
+VoxNexus 当前 "nativeTranslate" 接收一个 Java 回调对象。
+
+原生层通过以下 Java 方法报告流式进度：
+
+"onNativeProgress(String partial)"
+
+回调对象必须具有对应的方法。
+
+回调内容是生成过程中的部分译文，不等于最终完成结果。
+
+当前 VoxNexus 原生实现通过 JNI 调用 Java 对象的方法，将部分译文传回 Java 层。
+
+LiveSub 必须遵循这一回调语义。
+
+回调产生的部分译文只能用于翻译过程状态或临时展示，不能直接绕过字幕任务管理和版本校验，写入正式字幕记录。
+
+只有原生翻译调用正常结束并返回有效最终结果，才能将译文作为正式翻译结果提交给字幕记录。
+
+13.8 取消机制
+
+VoxNexus 当前 "nativeCancel()" 调用：
+
+"voxnexus_mt_cancel(g_ctx)"
+
+取消是向当前原生推理请求发出取消信号。
+
+取消请求不等于原生翻译调用已经结束。
+
+LiveSub 必须等待正在执行的翻译调用实际退出，再执行依赖调用结束的资源释放操作。
+
+不得在 nativeTranslate 仍然执行期间释放其正在使用的原生 context。
+
+13.9 原生上下文管理
+
+VoxNexus 当前使用原生 context 管理推理模型，并通过读写锁保护 context 访问。
+
+其基本行为包括：
+
+- 初始化时建立 context；
+- 翻译期间访问当前 context；
+- 取消时请求当前 context 停止推理；
+- 关闭时释放 context；
+- 释放后清空 context 引用。
+
+LiveSub 必须沿用 VoxNexus 的上下文管理和并发安全原则。
+
+不得在 LiveSub 中另外创建与 VoxNexus context 生命周期冲突的第二套原生模型上下文。
+
+13.10 资源释放
+
+VoxNexus 当前通过：
+
+"nativeClose()"
+
+释放原生 context，底层调用：
+
+"voxnexus_mt_free(g_ctx)"
+
+LiveSub 必须遵循以下顺序：
+
+1. 停止提交新的翻译调用；
+2. 根据任务状态处理正在执行的翻译；
+3. 必要时请求取消；
+4. 等待 nativeTranslate 实际退出；
+5. 调用 VoxNexus 原生关闭方法；
+6. 确认原生 context 已释放；
+7. 释放 LiveSub 持有的模型使用保护。
+
+不得在原生翻译仍然执行期间释放 context 或替换模型文件。
+
+13.11 实现一致性
+
+VoxNexus 项目是翻译推理实现的唯一技术基线。
+
+以后 VoxNexus 项目发生以下变化时，LiveSub 应以 VoxNexus 的新实现为准：
+
+- native 方法签名；
+- JNI 绑定方式；
+- C++ 原生推理实现；
+- 推理参数；
+- 模型加载方式；
+- 流式回调方式；
+- 取消机制；
+- context 生命周期；
+- 原生资源释放方式。
+
+LiveSub 的工作是集成和调用 VoxNexus，而不是维护另一套独立于 VoxNexus 的翻译引擎规范。
 
 ---
 
@@ -1198,6 +1355,18 @@ Token 时间戳缺失时，仍然可以保存有效英文文本。
 
 必须确认工作线程退出后才能释放其仍在使用的 native 资源。
 
+16.6 VoxNexus 故障隔离
+
+VoxNexus 的模型加载失败、原生推理失败、回调失败、取消和资源释放异常，不得破坏已经保存的英文字幕。
+
+翻译引擎不可用时：
+
+- 保留英文原文；
+- 保留英文字幕状态；
+- 记录对应中文翻译失败状态；
+- 不得伪造译文；
+- 引擎恢复后允许重新提交有效字幕版本。
+
 ---
 
 十七、数据契约变更规则
@@ -1213,7 +1382,7 @@ Token 时间戳缺失时，仍然可以保存有效英文文本。
 7. 未知值语义；
 8. 异步任务关联；
 9. 模型资源路径；
-10. JNI 调用边界。
+10. 原生推理调用边界。
 
 变更必须说明：
 
@@ -1226,6 +1395,10 @@ Token 时间戳缺失时，仍然可以保存有效英文文本。
 不得为了让文档表面一致而篡改实际接口语义。
 
 不得把临时实现参数、开发进度、构建次数或测试记录写入核心数据契约。
+
+涉及 VoxNexus 的推理实现时，应先核对 VoxNexus 项目实际源码，再同步 LiveSub 的集成实现和文档。
+
+不得先在 LiveSub 中自行设计一套推理接口，再要求 VoxNexus 迁就 LiveSub。
 
 ---
 
@@ -1241,10 +1414,12 @@ LiveSub AI 的核心数据必须遵循以下原则：
 6. "subtitleVersion" 只表示英文字幕文本版本。
 7. 翻译任务必须绑定会话、代次、字幕身份和文本版本。
 8. 中文翻译不得破坏英文原文。
-9. VoxNexus 负责本地翻译推理，LiveSub 负责字幕任务和数据管理。
-10. ASR 模型与 VoxNexus 翻译模型是两套独立模型资源。
-11. 模型文件与 APK 分离，模型生命周期由 LiveSub 管理。
-12. 时间未知必须明确表达，不得伪造时间。
-13. 播放器输入最终进入统一字幕记录体系。
-14. 任何异步结果都必须验证所属会话、代次和版本。
-15. 已确认的数据语义不得被后续实现随意改变。
+9. VoxNexus 是翻译引擎、模型参数和 JNI 原生推理实现的唯一技术依据。
+10. LiveSub 按照 VoxNexus 的实现方式集成，不另行设计平行推理接口。
+11. LiveSub 负责字幕任务、字幕记录、模型文件管理和产品生命周期。
+12. ASR 模型与 VoxNexus 翻译模型是两套独立模型资源。
+13. 模型文件与 APK 分离，模型生命周期由 LiveSub 管理。
+14. 时间未知必须明确表达，不得伪造时间。
+15. 播放器输入最终进入统一字幕记录体系。
+16. 任何异步结果都必须验证所属会话、代次和版本。
+17. 已确认的数据语义不得被后续实现随意改变。
