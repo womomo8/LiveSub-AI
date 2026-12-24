@@ -1,7 +1,6 @@
+LiveSub AI — System Architecture
 
-# LiveSub AI — System Architecture
-
-## 1. 架构目标
+1. 架构目标
 
 LiveSub AI 是一个独立运行、支持兼容播放器集成的 Android 实时智能字幕系统。
 
@@ -30,11 +29,10 @@ LiveSub AI 是一个独立运行、支持兼容播放器集成的 Android 实时
 9. 模型文件与 APK 分离，并受到完整生命周期管理。
 10. 所有模块必须考虑 Android 9、ARM32 和 2 GB RAM 的运行约束。
 
-## 2. 总体架构
+2. 总体架构
 
 系统采用分层、模块化结构。
 
-```text
                          LiveSub AI
                              |
                 +------------+------------+
@@ -80,14 +78,16 @@ LiveSub AI 是一个独立运行、支持兼容播放器集成的 Android 实时
                 +------------+------------+
                 |                         |
           播放器原生字幕              独立字幕窗口
-```
 
 系统音频和播放器输入是不同的接入方式，不是两套字幕系统。
 
 ASR、字幕记录、翻译、时间轴、任务调度和显示属于统一核心。
 
-翻译业务由 LiveSub 管理，实际推理由 VoxNexus 原生实现完成。LiveSub 不得另建平行的 JNI 推理接口或重复的推理引擎包装层。
+翻译业务由 LiveSub 管理，实际推理由 VoxNexus 原生实现完成。
 
+LiveSub 可以建立自身的翻译业务协调层和必要的 JNI 集成适配层，用于管理翻译任务、模型使用租约、回调接收对象、线程调度和资源生命周期。
+
+这些适配层不得重新实现推理引擎，不得建立与 VoxNexus 并行的推理实现，也不得改变 VoxNexus 原生方法的功能、参数语义、返回值语义、执行语义、流式回调、取消机制和 context 生命周期。
 
 3. 输入层
 
@@ -129,8 +129,6 @@ A. PlayerAudioSource
 数据进入统一音频处理流程，随后进入英文 ASR。
 
 播放器音频不得绕过统一音频处理、会话管理和字幕记录体系。
-
-播放器原始采样率、声道数和采样格式由输入适配层处理，不得要求 ASR 直接适配每一个播放器。
 
 B. PlayerSubtitleSource
 
@@ -320,7 +318,7 @@ LiveSub 必须以 VoxNexus 实际源码为依据，保留其：
 - 取消机制。
 - 原生资源释放方式。
 
-LiveSub 不得重新设计一套平行翻译 JNI API，也不得建立仅用于转发 VoxNexus 原生方法的重复推理引擎包装层。
+LiveSub 可以建立自身的翻译业务协调层和必要的 JNI 集成适配层。它们负责把 LiveSub 的字幕业务和任务管理连接到 VoxNexus 原生推理实现，不构成新的推理引擎或平行推理接口。
 
 7.1 集成边界
 
@@ -333,11 +331,24 @@ LiveSub 直接集成 VoxNexus 的翻译推理能力，不搬入独立应用的�
 
 但不搬入独立应用界面，不等于可以擅自改变原生推理契约。
 
-JNI 的 Java 声明、C++ 导出符号、参数、返回值和回调方法必须保持一致。
+集成必须保持 VoxNexus 原生调用契约的语义一致，包括：
 
-如果集成时需要改变 Java 回调宿主类，必须同步调整 Java native 声明和 C++ JNI 绑定。不能只改包名或只修改其中一侧。
+- 方法的功能和调用时机。
+- 参数数量、参数含义和参数传递关系。
+- 返回值类型及成功、失败语义。
+- 流式进度回调的触发方式和内容语义。
+- 取消请求和实际调用退出之间的关系。
+- 原生 context 的创建、使用和释放顺序。
 
-回调宿主应是 LiveSub 内部的翻译任务接收对象，不得依赖独立应用的 Activity 界面生命周期。
+所有适配必须保持 VoxNexus 原生接口的功能、参数、返回值和执行语义，不得因集成需要而削弱原有能力。
+
+LiveSub 可以根据自身应用包名、Java 类结构和原生库构建布局调整 JNI 绑定。
+
+如果需要更换 Java 回调宿主类，必须同步调整 Java native 声明和 C++ JNI 绑定，保证实际调用对象与 JNI 方法绑定一致。
+
+回调宿主应由 LiveSub 自己管理，不得依赖 VoxNexus 独立应用的 Activity 生命周期。
+
+LiveSub 的 "VoxNexusTranslationEngine" 可以作为业务集成 facade，负责连接模型租约、原生调用和 LiveSub 任务管理。它不得替代 VoxNexus 原生推理实现，也不得丢弃或简化 VoxNexus 的流式回调、取消和资源生命周期语义。
 
 7.2 VoxNexus 原生调用契约
 
@@ -347,20 +358,17 @@ JNI 的 Java 声明、C++ 导出符号、参数、返回值和回调方法必须
 
 当前 JNI 方法为：
 
-nativeLoad(String path) -> String
+"nativeLoad(String path) -> String"
 
-nativeTranslate(
-String text,
-MainActivity callbackTarget
-) -> String
+"nativeTranslate(String text, MainActivity callbackTarget) -> String"
 
-nativeCancel() -> void
+"nativeCancel() -> void"
 
-nativeClose() -> void
+"nativeClose() -> void"
 
 当前进度回调：
 
-onNativeProgress(String partial)
+"onNativeProgress(String partial)"
 
 当前推理语言方向：
 
@@ -608,7 +616,9 @@ Overlay Renderer| 独立字幕窗口| ASR 和翻译
 
 VoxNexus 原生推理不得接管 LiveSub 的字幕业务、任务调度和显示逻辑。
 
-LiveSub 不得建立平行 JNI 推理接口或重复的推理引擎包装层。
+LiveSub 可以通过业务协调 facade 和必要的 JNI 适配层集成 VoxNexus，但不得另建平行的推理接口或重复实现推理引擎。
+
+业务协调层负责 LiveSub 自身的任务和资源管理；JNI 适配层负责将 LiveSub 的 Java 调用正确连接到 VoxNexus 原生实现。二者都不得改变 VoxNexus 原生调用契约。
 
 字幕显示模块不得成为字幕记录的唯一保存位置。
 
@@ -710,7 +720,7 @@ Native context 不得被多个互相冲突的生命周期操作同时销毁或�
 4. 中文翻译必须异步执行，不能阻塞英文字幕。
 5. VoxNexus-TV-Translator 是翻译推理实现的唯一权威来源。
 6. LiveSub 必须遵循 VoxNexus 的 JNI 调用、参数、返回值、回调、取消和 context 生命周期语义。
-7. 不得在 LiveSub 中另行设计平行 JNI 推理接口或重复的推理引擎包装层。
+7. LiveSub 可以建立必要的业务协调 facade 和 JNI 集成适配层，但不得建立平行推理实现，不得改变 VoxNexus 原生方法的功能、参数、返回值、执行语义、流式回调、取消机制和 context 生命周期。
 8. 不要求最终用户安装或运行 VoxNexus 独立应用，也不搬入其独立应用界面。
 9. GGUF 模型与 LiveSub APK 分离，由 LiveSub 管理模型文件生命周期。
 10. 字幕记录与显示调度分离，显示队列不能成为唯一字幕存储。
