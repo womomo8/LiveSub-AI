@@ -27,6 +27,12 @@ public final class VoxNexusTranslationEngine
     private final AtomicBoolean closed =
             new AtomicBoolean(false);
 
+    /*
+     * Prevents the model file from being replaced
+     * throughout this engine's native context lifetime.
+     */
+    private final VoxNexusModelManager.ModelUseLease modelUseLease;
+
     static {
         System.loadLibrary("livesub_voxnexus");
     }
@@ -36,48 +42,75 @@ public final class VoxNexusTranslationEngine
      *
      * modelPath 必须是应用可访问的真实文件路径，
      * 不能直接传入 content:// URI。
+     *
+     * 初始化前取得模型使用租约。
+     * 只有 native 模型成功加载后，租约才交由实例持有。
+     * 任意初始化失败都会释放租约。
      */
     public VoxNexusTranslationEngine(String modelPath)
             throws IOException {
 
-        if (modelPath == null
-                || modelPath.trim().isEmpty()) {
-            throw new IllegalArgumentException(
-                    "VoxNexus 模型路径不能为空"
-            );
-        }
+        VoxNexusModelManager.ModelUseLease acquiredLease =
+                VoxNexusModelManager.acquireModelUse();
 
-        File modelFile = new File(modelPath);
-
-        if (!modelFile.isFile()) {
-            throw new IOException(
-                    "VoxNexus 模型文件不存在："
-                            + modelPath
-            );
-        }
-
-        if (!modelFile.canRead()) {
-            throw new IOException(
-                    "VoxNexus 模型文件不可读取："
-                            + modelPath
-            );
-        }
-
-        String absoluteModelPath =
-                modelFile.getCanonicalPath();
-
-        synchronized (NATIVE_LOCK) {
-
-            if (nativeContextLoaded) {
-                throw new IllegalStateException(
-                        "VoxNexus 翻译引擎已经初始化，"
-                                + "不能重复创建实例"
+        try {
+            if (modelPath == null
+                    || modelPath.trim().isEmpty()) {
+                throw new IllegalArgumentException(
+                        "VoxNexus 模型路径不能为空"
                 );
             }
 
-            nativeLoad(absoluteModelPath);
+            File modelFile = new File(modelPath);
 
-            nativeContextLoaded = true;
+            if (!modelFile.isFile()) {
+                throw new IOException(
+                        "VoxNexus 模型文件不存在："
+                                + modelPath
+                );
+            }
+
+            if (!modelFile.canRead()) {
+                throw new IOException(
+                        "VoxNexus 模型文件不可读取："
+                                + modelPath
+                );
+            }
+
+            String absoluteModelPath =
+                    modelFile.getCanonicalPath();
+
+            synchronized (NATIVE_LOCK) {
+
+                if (nativeContextLoaded) {
+                    throw new IllegalStateException(
+                            "VoxNexus 翻译引擎已经初始化，"
+                                    + "不能重复创建实例"
+                    );
+                }
+
+                nativeLoad(absoluteModelPath);
+
+                nativeContextLoaded = true;
+            }
+
+            /*
+             * Only a successfully initialized engine
+             * takes ownership of the model-use lease.
+             */
+            this.modelUseLease = acquiredLease;
+
+        } catch (IOException error) {
+            acquiredLease.close();
+            throw error;
+
+        } catch (RuntimeException error) {
+            acquiredLease.close();
+            throw error;
+
+        } catch (Error error) {
+            acquiredLease.close();
+            throw error;
         }
     }
 
@@ -161,6 +194,9 @@ public final class VoxNexusTranslationEngine
      *
      * 调用方必须先确保翻译工作线程已经结束。
      * TranslationCoordinator 已负责这一生命周期约束。
+     *
+     * nativeClose 完成后才释放模型使用租约，
+     * 避免模型文件在 native 资源仍使用时被替换。
      */
     @Override
     public void close() {
@@ -169,17 +205,26 @@ public final class VoxNexusTranslationEngine
             return;
         }
 
-        synchronized (NATIVE_LOCK) {
+        try {
+            synchronized (NATIVE_LOCK) {
 
-            if (!nativeContextLoaded) {
-                return;
+                if (!nativeContextLoaded) {
+                    return;
+                }
+
+                try {
+                    nativeClose();
+                } finally {
+                    nativeContextLoaded = false;
+                }
             }
 
-            try {
-                nativeClose();
-            } finally {
-                nativeContextLoaded = false;
-            }
+        } finally {
+            /*
+             * Always release the model-use lease,
+             * including when nativeClose throws.
+             */
+            modelUseLease.close();
         }
     }
 
