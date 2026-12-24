@@ -2,7 +2,7 @@
 diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 --- a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 +++ b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
-@@ -5,12 +5,14 @@
+@@ -5,14 +5,16 @@
  public class OnlineRecognizerResult {
      private final String text;
      private final String[] tokens;
@@ -59,4 +59,3 @@ diff --git a/sherpa-onnx/jni/online-recognizer.cc b/sherpa-onnx/jni/online-recog
 +                               result.start_time);
 
    // Delete local references
-   env->DeleteLocalRef(text);
