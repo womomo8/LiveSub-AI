@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.translation;
 
 import android.util.Log;
@@ -86,6 +85,7 @@ public final class TranslationCoordinator implements AutoCloseable {
     private String activeSessionId;
     private long activeGeneration = -1L;
 
+    private boolean closing;
     private boolean closed;
 
     public TranslationCoordinator(
@@ -149,7 +149,7 @@ public final class TranslationCoordinator implements AutoCloseable {
                 new ArrayList<>();
 
         synchronized (lock) {
-            if (closed) {
+            if (closing || closed) {
                 return;
             }
 
@@ -170,7 +170,7 @@ public final class TranslationCoordinator implements AutoCloseable {
                 new ArrayList<>();
 
         synchronized (lock) {
-            if (closed || activeSessionId == null) {
+            if (closing || closed || activeSessionId == null) {
                 return;
             }
 
@@ -179,8 +179,7 @@ public final class TranslationCoordinator implements AutoCloseable {
                 return;
             }
 
-            cancelAllTasksLocked(changedRecords);
-
+            /* Ending the session rejects new submissions but preserves accepted tasks. */
             activeSessionId = null;
             activeGeneration = -1L;
         }
@@ -226,7 +225,8 @@ public final class TranslationCoordinator implements AutoCloseable {
 
         synchronized (lock) {
 
-            if (closed
+            if (closing
+                    || closed
                     || activeSessionId == null
                     || !activeSessionId.equals(record.sessionId)
                     || activeGeneration != record.generation) {
@@ -551,14 +551,9 @@ public final class TranslationCoordinator implements AutoCloseable {
     private boolean isCurrentTaskLocked(
             TranslationTask task) {
 
-        if (closed
-                || task == null
-                || activeSessionId == null
-                || !activeSessionId.equals(task.sessionId)
-                || activeGeneration != task.generation) {
+        if (closed || task == null) {
             return false;
         }
-
         return tasksBySubtitle.get(task.subtitleId) == task;
     }
 
@@ -749,12 +744,6 @@ public final class TranslationCoordinator implements AutoCloseable {
      */
     @Override
     public void close() {
-
-        /*
-         * The executor worker cannot close its own coordinator:
-         * waiting for executor termination from that thread would
-         * deadlock. Reject this call before changing coordinator state.
-         */
         if (Thread.currentThread() == workerThread.get()) {
             throw new IllegalStateException(
                     "TranslationCoordinator.close() must not run "
@@ -763,51 +752,15 @@ public final class TranslationCoordinator implements AutoCloseable {
         }
 
         boolean performClose = false;
-
         synchronized (lock) {
-            if (!closed) {
-                closed = true;
+            if (!closing && !closed) {
+                closing = true;
                 performClose = true;
-
-                activeSessionId = null;
-                activeGeneration = -1L;
-
-                /*
-                 * cancelAllTasksLocked isolates failures per task and
-                 * always attempts engine.cancel(). Keep this outer guard
-                 * as a final protection against unexpected runtime errors.
-                 */
-                try {
-                    cancelAllTasksLocked(new ArrayList<>());
-                } catch (Throwable error) {
-                    Log.e(TAG,
-                            "Unexpected error while cancelling translation tasks",
-                            error);
-
-                    /*
-                     * Even if task bookkeeping failed, do not skip native
-                     * cancellation. It is safe to issue this more than once.
-                     */
-                    try {
-                        engine.cancel();
-                    } catch (Throwable cancelError) {
-                        Log.e(TAG,
-                                "Unable to cancel native engine during close",
-                                cancelError);
-                    } finally {
-                        tasksBySubtitle.clear();
-                    }
-                }
             }
         }
 
-        /*
-         * Only the first caller performs shutdown. Concurrent callers
-         * wait until the executor has terminated and engine cleanup ended.
-         */
         if (!performClose) {
             boolean interrupted = false;
-
             while (true) {
                 try {
                     closeCompleted.await();
@@ -816,7 +769,6 @@ public final class TranslationCoordinator implements AutoCloseable {
                     interrupted = true;
                 }
             }
-
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
@@ -824,91 +776,54 @@ public final class TranslationCoordinator implements AutoCloseable {
         }
 
         boolean interrupted = false;
-
-        /*
-         * Keep retrying shutdown until the executor confirms termination.
-         * A shutdown API failure must never release closeCompleted while
-         * a worker may still be using SubtitleRecordManager.
-         */
-        while (!executor.isTerminated()) {
-
-            if (!executor.isShutdown()) {
-                boolean shutdownRequested = false;
-
+        try {
+            while (!executor.isShutdown()) {
                 try {
-                    executor.shutdownNow();
-                    shutdownRequested = true;
-
-                } catch (Throwable shutdownError) {
-                    Log.e(TAG,
-                            "shutdownNow failed; attempting orderly shutdown",
-                            shutdownError);
-                }
-
-                if (!shutdownRequested) {
+                    executor.shutdown();
+                } catch (Throwable error) {
+                    Log.e(TAG, "Unable to request orderly shutdown; retrying", error);
                     try {
-                        executor.shutdown();
-                        shutdownRequested = true;
-
-                    } catch (Throwable fallbackError) {
-                        Log.e(TAG,
-                                "Executor shutdown request failed; will retry",
-                                fallbackError);
+                        Thread.sleep(1000L);
+                    } catch (InterruptedException interruptedError) {
+                        interrupted = true;
                     }
                 }
             }
 
-            if (!executor.isShutdown()) {
+            while (!executor.isTerminated()) {
                 try {
-                    Thread.sleep(1000L);
+                    executor.awaitTermination(1L, TimeUnit.SECONDS);
                 } catch (InterruptedException error) {
                     interrupted = true;
+                } catch (Throwable error) {
+                    Log.e(TAG, "Unable to await executor termination; retrying", error);
+                    try {
+                        Thread.sleep(1000L);
+                    } catch (InterruptedException interruptedError) {
+                        interrupted = true;
+                    }
                 }
-
-                continue;
             }
-            
+
+            synchronized (lock) {
+                closed = true;
+                activeSessionId = null;
+                activeGeneration = -1L;
+                tasksBySubtitle.clear();
+            }
+
             try {
-                executor.awaitTermination(1L, TimeUnit.SECONDS);
-
-            } catch (InterruptedException error) {
-                interrupted = true;
-
-            } catch (Throwable waitError) {
-                Log.e(TAG,
-                        "Unable to await translation executor termination; retrying",
-                        waitError);
-
-                try {
-                    Thread.sleep(1000L);
-                } catch (InterruptedException error) {
-                    interrupted = true;
-                }
+                engine.close();
+            } catch (Throwable error) {
+                Log.e(TAG, "Unable to close translation engine", error);
+            }
+            Log.i(TAG, "Translation coordinator close completed");
+        } finally {
+            closeCompleted.countDown();
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
-
-        /*
-         * The executor has positively reported termination.
-         */
-        try {
-            engine.close();
-        } catch (Throwable error) {
-            Log.e(TAG,
-                    "Unable to close translation engine",
-                    error);
-        }
-
-        Log.i(TAG, "Translation coordinator close completed");
-
-        /*
-         * Signal completion only after executor termination.
-         */
-        closeCompleted.countDown();
-
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
-
     }
 
     private static final class TranslationTask {
