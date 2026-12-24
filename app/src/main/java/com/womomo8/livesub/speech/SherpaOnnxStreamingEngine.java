@@ -37,6 +37,10 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
     private String acceptedTimelineSegmentId;
     private boolean acceptingAudio;
 
+    private String failedSessionId;
+    private long failedGeneration;
+    private boolean sessionFailureReported;
+
     private DiscontinuityCommand pendingDiscontinuityCommand;
 
     // Native objects are accessed only by the worker thread.
@@ -180,39 +184,21 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
                 timelineSegmentId);
     }
 
-    private void startSessionInternal(
-            String sessionId,
-            long generation,
-            String timelineSegmentId) {
+acceptedSessionId = sessionId;
+acceptedGeneration = generation;
+acceptedTimelineSegmentId = timelineSegmentId;
+acceptingAudio = true;
 
-        if (sessionId == null || sessionId.length() == 0) {
-            throw new IllegalArgumentException(
-                    "Session ID is empty");
-        }
+failedSessionId = null;
+failedGeneration = 0L;
+sessionFailureReported = false;
 
-        if (generation < 0L) {
-            throw new IllegalArgumentException(
-                    "Generation must not be negative");
-        }
+pendingDiscontinuityCommand = null;
 
-        synchronized (stateLock) {
-            if (closed || !initialized) {
-                throw new IllegalStateException(
-                        "Engine is not ready");
-            }
-
-            acceptedSessionId = sessionId;
-            acceptedGeneration = generation;
-            acceptedTimelineSegmentId = timelineSegmentId;
-            acceptingAudio = true;
-            pendingDiscontinuityCommand = null;
-
-            commands.add(new StartCommand(
-                    sessionId,
-                    generation,
-                    timelineSegmentId));
-        }
-    }
+commands.add(new StartCommand(
+        sessionId,
+        generation,
+        timelineSegmentId));
 
     @Override
     public void signalDiscontinuity() {
@@ -551,96 +537,183 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
-    private void handleStart(StartCommand command) {
+private boolean isFailedSession(
+        String sessionId,
+        long generation) {
+
+    synchronized (stateLock) {
+        return sessionId != null
+                && sessionId.equals(failedSessionId)
+                && generation == failedGeneration;
+    }
+}
+
+private boolean isAcceptedSession(
+        String sessionId,
+        long generation) {
+
+    synchronized (stateLock) {
+        return sessionId != null
+                && sessionId.equals(acceptedSessionId)
+                && generation == acceptedGeneration;
+    }
+}
+
+/**
+ * 当前会话发生致命错误时，立即关闭音频接收入口。
+ *
+ * 只能由 ASR worker 调用本方法。
+ * Native 对象仍然只由 worker 线程释放。
+ */
+private void failSession(
+        String sessionId,
+        long generation,
+        Throwable error) {
+
+    boolean shouldReport = false;
+
+    synchronized (stateLock) {
+        if (sessionId == null
+                || !sessionId.equals(acceptedSessionId)
+                || generation != acceptedGeneration) {
+            return;
+        }
+
+        acceptingAudio = false;
+        pendingDiscontinuityCommand = null;
+
+        if (!sessionFailureReported
+                || !sessionId.equals(failedSessionId)
+                || generation != failedGeneration) {
+
+            failedSessionId = sessionId;
+            failedGeneration = generation;
+            sessionFailureReported = true;
+
+            shouldReport = true;
+        }
+    }
+
+    if (sameSession(sessionId, generation)
+            || workerSessionId == null) {
+        releaseStream();
+    }
+
+    if (shouldReport) {
+        reportError(sessionId, generation, error);
+    }
+}
+    
+private void handleStart(StartCommand command) {
+    releaseStream();
+
+    if (isFailedSession(
+            command.sessionId,
+            command.generation)) {
+        return;
+    }
+
+    if (recognizer == null) {
+        failSession(
+                command.sessionId,
+                command.generation,
+                new IllegalStateException(
+                        "Recognizer is not initialized"));
+        return;
+    }
+
+    try {
+        OnlineStream newStream = recognizer.createStream();
+
+        if (newStream == null) {
+            throw new IllegalStateException(
+                    "Failed to create recognition stream");
+        }
+
+        stream = newStream;
+
+        workerSessionId = command.sessionId;
+        workerGeneration = command.generation;
+        workerTimelineSegmentId =
+                command.timelineSegmentId;
+
+        beginNewSegment();
+
+    } catch (Throwable error) {
         releaseStream();
 
-        if (recognizer == null) {
-            reportError(
+        failSession(
+                command.sessionId,
+                command.generation,
+                error);
+    }
+}
+
+private void handleAudio(AudioCommand command) {
+    if (isFailedSession(
+            command.sessionId,
+            command.generation)) {
+        return;
+    }
+
+    if (!isAcceptedSession(
+            command.sessionId,
+            command.generation)) {
+        return;
+    }
+
+    if (stream == null
+            || !sameSession(
                     command.sessionId,
-                    command.generation,
-                    new IllegalStateException(
-                            "Recognizer is not initialized"));
-            return;
-        }
+                    command.generation)) {
 
-        try {
-            OnlineStream newStream = recognizer.createStream();
+        failSession(
+                command.sessionId,
+                command.generation,
+                new IllegalStateException(
+                        "Recognition stream is unavailable"));
+        return;
+    }
 
-            if (newStream == null) {
-                throw new IllegalStateException(
-                        "Failed to create recognition stream");
-            }
+    if (!sameTimelineSegment(
+            command.timelineSegmentId,
+            workerTimelineSegmentId)) {
 
-            stream = newStream;
+        failSession(
+                command.sessionId,
+                command.generation,
+                new IllegalStateException(
+                        "Audio timeline segment does not match "
+                                + "the active ASR segment"));
+        return;
+    }
 
-            workerSessionId = command.sessionId;
-            workerGeneration = command.generation;
-            workerTimelineSegmentId =
-                    command.timelineSegmentId;
+    try {
+        stream.acceptWaveform(
+                command.samples,
+                SAMPLE_RATE);
 
+        latestTimestampUs = command.timestampUs;
+
+        decodeAvailable();
+
+        if (recognizer.isEndpoint(stream)) {
+            emitFinalResult();
+
+            recognizer.reset(stream);
+
+            // Endpoint only starts a new ASR segment.
+            // It does not create a new ASR input stream.
             beginNewSegment();
-
-        } catch (Throwable error) {
-            releaseStream();
-
-            reportError(
-                    command.sessionId,
-                    command.generation,
-                    error);
         }
+
+    } catch (Throwable error) {
+        failSession(
+                command.sessionId,
+                command.generation,
+                error);
     }
-
-    private void handleAudio(AudioCommand command) {
-        if (stream == null
-                || !sameSession(
-                        command.sessionId,
-                        command.generation)) {
-            return;
-        }
-
-        // Prevent audio from being processed under the wrong
-        // upstream timeline identity.
-        if (!sameTimelineSegment(
-                command.timelineSegmentId,
-                workerTimelineSegmentId)) {
-
-            reportError(
-                    command.sessionId,
-                    command.generation,
-                    new IllegalStateException(
-                            "Audio timeline segment does not match "
-                                    + "the active ASR segment"));
-            return;
-        }
-
-        try {
-            // Mapping remains attached to this FIFO command.
-            // It is intentionally not converted into media time here.
-            stream.acceptWaveform(
-                    command.samples,
-                    SAMPLE_RATE);
-
-            latestTimestampUs = command.timestampUs;
-
-            decodeAvailable();
-
-            if (recognizer.isEndpoint(stream)) {
-                emitFinalResult();
-
-                recognizer.reset(stream);
-
-                // Endpoint creates a new ASR segment only.
-                // The upstream timeline identity remains unchanged.
-                beginNewSegment();
-            }
-
-        } catch (Throwable error) {
-            reportError(
-                    command.sessionId,
-                    command.generation,
-                    error);
-        }
-    }
+}
 
     private boolean sameTimelineSegment(
             String first,
@@ -653,71 +726,95 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         return first.equals(second);
     }
 
-    private void handleDiscontinuity(
-            DiscontinuityCommand command) {
+private void handleDiscontinuity(
+        DiscontinuityCommand command) {
 
-        if (stream == null
-                || !sameSession(
-                        command.sessionId,
-                        command.generation)) {
-            return;
-        }
-
-        String sessionId = workerSessionId;
-        long generation = workerGeneration;
-
-        String nextTimelineSegmentId =
-                command.nextTimelineSegmentId != null
-                        ? command.nextTimelineSegmentId
-                        : workerTimelineSegmentId;
-
-        try {
-            stream.inputFinished();
-            decodeAvailable();
-            emitFinalResult();
-
-        } catch (Throwable error) {
-            reportError(sessionId, generation, error);
-
-        } finally {
-            releaseStream();
-        }
-
-        if (recognizer == null) {
-            reportError(
-                    sessionId,
-                    generation,
-                    new IllegalStateException(
-                            "Recognizer is unavailable after discontinuity"));
-            return;
-        }
-
-        try {
-            OnlineStream newStream = recognizer.createStream();
-
-            if (newStream == null) {
-                throw new IllegalStateException(
-                        "Failed to create stream after discontinuity");
-            }
-
-            stream = newStream;
-
-            workerSessionId = sessionId;
-            workerGeneration = generation;
-            workerTimelineSegmentId =
-                    nextTimelineSegmentId;
-
-            beginNewSegment();
-
-        } catch (Throwable error) {
-            releaseStream();
-
-            reportError(
-                    sessionId,
-                    generation,
-                    error);
-        }
+    if (isFailedSession(
+            command.sessionId,
+            command.generation)) {
+        return;
     }
+
+    if (!isAcceptedSession(
+            command.sessionId,
+            command.generation)) {
+        return;
+    }
+
+    if (stream == null
+            || !sameSession(
+                    command.sessionId,
+                    command.generation)) {
+
+        failSession(
+                command.sessionId,
+                command.generation,
+                new IllegalStateException(
+                        "Recognition stream is unavailable "
+                                + "during discontinuity"));
+        return;
+    }
+
+    String sessionId = workerSessionId;
+    long generation = workerGeneration;
+
+    String nextTimelineSegmentId =
+            command.nextTimelineSegmentId != null
+                    ? command.nextTimelineSegmentId
+                    : workerTimelineSegmentId;
+
+    try {
+        stream.inputFinished();
+        decodeAvailable();
+        emitFinalResult();
+
+    } catch (Throwable error) {
+        releaseStream();
+
+        failSession(
+                sessionId,
+                generation,
+                error);
+        return;
+    }
+
+    releaseStream();
+
+    if (recognizer == null) {
+        failSession(
+                sessionId,
+                generation,
+                new IllegalStateException(
+                        "Recognizer is unavailable after discontinuity"));
+        return;
+    }
+
+    try {
+        OnlineStream newStream = recognizer.createStream();
+
+        if (newStream == null) {
+            throw new IllegalStateException(
+                    "Failed to create stream after discontinuity");
+        }
+
+        stream = newStream;
+
+        workerSessionId = sessionId;
+        workerGeneration = generation;
+        workerTimelineSegmentId =
+                nextTimelineSegmentId;
+
+        beginNewSegment();
+
+    } catch (Throwable error) {
+        releaseStream();
+
+        failSession(
+                sessionId,
+                generation,
+                error);
+    }
+}
 
     private void decodeAvailable() {
         while (recognizer.isReady(stream)) {
@@ -898,28 +995,44 @@ public final class SherpaOnnxStreamingEngine implements SpeechEngine {
         }
     }
 
-    private void reportCommandError(
-            Command command,
-            Throwable error) {
+private void reportCommandError(
+        Command command,
+        Throwable error) {
 
-        if (command instanceof StartCommand) {
-            StartCommand c = (StartCommand) command;
-            reportError(c.sessionId, c.generation, error);
+    if (command instanceof StartCommand) {
+        StartCommand c = (StartCommand) command;
 
-        } else if (command instanceof AudioCommand) {
-            AudioCommand c = (AudioCommand) command;
-            reportError(c.sessionId, c.generation, error);
+        failSession(
+                c.sessionId,
+                c.generation,
+                error);
 
-        } else if (command instanceof DiscontinuityCommand) {
-            DiscontinuityCommand c =
-                    (DiscontinuityCommand) command;
-            reportError(c.sessionId, c.generation, error);
+    } else if (command instanceof AudioCommand) {
+        AudioCommand c = (AudioCommand) command;
 
-        } else if (command instanceof FinishCommand) {
-            FinishCommand c = (FinishCommand) command;
-            reportError(c.sessionId, c.generation, error);
-        }
+        failSession(
+                c.sessionId,
+                c.generation,
+                error);
+
+    } else if (command instanceof DiscontinuityCommand) {
+        DiscontinuityCommand c =
+                (DiscontinuityCommand) command;
+
+        failSession(
+                c.sessionId,
+                c.generation,
+                error);
+
+    } else if (command instanceof FinishCommand) {
+        FinishCommand c = (FinishCommand) command;
+
+        reportError(
+                c.sessionId,
+                c.generation,
+                error);
     }
+}
 
     private String normalizeText(String text) {
         if (text == null) {
