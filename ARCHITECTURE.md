@@ -583,6 +583,8 @@ LiveSub 不依赖某个播放器的私有 UI 或内部实现。
 
 11. 模块职责边界
 
+各模块必须保持清晰的职责边界。
+
 模块| 主要职责| 不负责
 SystemAudioCapture| 系统音频采集| ASR、翻译、显示
 PlayerAudioSource| 接收播放器音频| 字幕业务管理
