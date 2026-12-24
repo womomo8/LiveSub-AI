@@ -311,6 +311,21 @@ public final class LiveSubAudioService extends Service {
                         "英文识别发生错误，请检查运行日志"
                 );
             }
+
+            @Override
+            public void onFatalError(
+                    String sessionId,
+                    long generation,
+                    Throwable error) {
+
+                if (!sessions.isCurrent(sessionId, generation)) {
+                    return;
+                }
+
+                Log.e(TAG, "ASR fatal error; stopping audio pipeline", error);
+
+                requestStop(true);
+            }
         });
 
         try {
