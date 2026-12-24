@@ -51,7 +51,7 @@ LiveSub AI 是一个独立运行、支持兼容播放器集成的 Android 实时
                 |                         |
            音频预处理                 字幕文本解析
                 |                         |
-            英文 ASR                       |
+             英文 ASR                       |
                 |                         |
                 +------------+------------+
                              |
@@ -61,11 +61,11 @@ LiveSub AI 是一个独立运行、支持兼容播放器集成的 Android 实时
                 |                         |
              英文字幕                  中文翻译
                 |                         |
-             记录保存                TranslationCoordinator
+             记录保存              TranslationCoordinator
                 |                         |
                 |                  VoxNexus JNI / C++
                 |                         |
-                |                    GGUF 模型
+                |                     GGUF 模型
                 |                         |
                 +------------+------------+
                              |
