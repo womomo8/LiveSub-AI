@@ -7,6 +7,10 @@ android {
     namespace 'com.womomo8.livesub'
     compileSdk 28
 
+    buildFeatures {
+        aidl true
+    }
+
     defaultConfig {
         applicationId 'com.womomo8.livesub'
         minSdk 28
