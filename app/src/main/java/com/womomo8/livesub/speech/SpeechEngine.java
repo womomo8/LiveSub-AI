@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.speech;
 
 import java.io.File;
@@ -21,12 +22,35 @@ public interface SpeechEngine {
         void onResult(SpeechResult result);
 
         /**
-         * 识别引擎发生错误。
+         * 识别引擎发生普通错误。
+         *
+         * 普通错误不代表当前识别会话一定无法继续。
+         * 例如，结束会话时处理剩余音频失败。
          */
         void onError(
                 String sessionId,
                 long generation,
                 Throwable error);
+
+        /**
+         * 当前识别会话发生致命错误。
+         *
+         * 致命错误表示当前会话已经无法可靠地继续接收音频。
+         * 上游必须停止音频输入，并按正常流程排空和结束会话。
+         *
+         * 默认转发到普通错误回调，保持旧监听器兼容。
+         * 需要区分致命错误的监听器应显式覆盖此方法。
+         */
+        default void onFatalError(
+                String sessionId,
+                long generation,
+                Throwable error) {
+
+            onError(
+                    sessionId,
+                    generation,
+                    error);
+        }
     }
 
     /**
