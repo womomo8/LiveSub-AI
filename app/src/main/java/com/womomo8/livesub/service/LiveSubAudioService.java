@@ -197,7 +197,20 @@ public final class LiveSubAudioService extends Service {
         SherpaOnnxStreamingEngine engine =
                 new SherpaOnnxStreamingEngine();
 
-        speechEngine = engine;
+        boolean initializationCancelled;
+
+        synchronized (this) {
+            initializationCancelled = stopRequested;
+
+            if (!initializationCancelled) {
+                speechEngine = engine;
+            }
+        }
+
+        if (initializationCancelled) {
+            engine.close();
+            return;
+        }
 
         engine.setListener(new SpeechEngine.Listener() {
             @Override
@@ -876,6 +889,9 @@ public final class LiveSubAudioService extends Service {
     @Override
     public void onDestroy() {
         requestStop(false);
+
+        // Stop and join the ASR worker before closing subtitle storage.
+        closeEngine();
 
         if (subtitleRecords != null) {
             subtitleRecords.close();
