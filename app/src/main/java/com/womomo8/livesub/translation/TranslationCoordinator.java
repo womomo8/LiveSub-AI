@@ -858,6 +858,16 @@ public final class TranslationCoordinator implements AutoCloseable {
                 }
             }
 
+            if (!executor.isShutdown()) {
+                try {
+                    Thread.sleep(1000L);
+                } catch (InterruptedException error) {
+                    interrupted = true;
+                }
+
+                continue;
+            }
+            
             try {
                 executor.awaitTermination(1L, TimeUnit.SECONDS);
 
