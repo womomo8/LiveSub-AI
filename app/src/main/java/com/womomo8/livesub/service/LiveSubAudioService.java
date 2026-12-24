@@ -229,7 +229,7 @@ public final class LiveSubAudioService extends Service {
 
         engine.setListener(new SpeechEngine.Listener() {
 
-@Override
+
 public void onResult(SpeechResult result) {
     if (result == null) return;
 
@@ -277,38 +277,53 @@ public void onResult(SpeechResult result) {
                 timelineError);
     }
 
-    // Step 4: Persist valid timeline information.
-    // Never invent an end time or substitute capture-arrival time.
-    if (timelineResult != null
-            && timelineResult.startTimeUs
-                    != SpeechTimelineResult.UNKNOWN_TIME_US) {
+    // Step 4: Persist available source and timeline information.
+    // Unknown timestamps must never be replaced with invented values.
+    if (timelineResult != null) {
+        boolean hasValidStartTime =
+                timelineResult.startTimeUs
+                        != SpeechTimelineResult.UNKNOWN_TIME_US;
 
-        try {
-            boolean updatedSuccessfully =
-                    subtitleRecords.updateTimeline(
-                            result.sessionId,
-                            result.generation,
-                            record.subtitleId,
-                            timelineResult.sourceId,
-                            timelineResult.startTimeUs,
-                            timelineResult.endTimeUs
-                    );
+        boolean hasSourceId =
+                timelineResult.sourceId != null
+                        && !timelineResult.sourceId.trim().isEmpty();
 
-            if (updatedSuccessfully) {
-                SubtitleRecord updated =
-                        subtitleRecords.getById(record.subtitleId);
+        if (hasValidStartTime || hasSourceId) {
+            long startTimeUs = hasValidStartTime
+                    ? timelineResult.startTimeUs
+                    : record.startTimeUs;
 
-                if (updated != null) {
-                    record = updated;
-                    updateSubtitleDisplay(updated);
+            long endTimeUs = hasValidStartTime
+                    ? timelineResult.endTimeUs
+                    : record.endTimeUs;
+
+            try {
+                boolean updatedSuccessfully =
+                        subtitleRecords.updateTimeline(
+                                result.sessionId,
+                                result.generation,
+                                record.subtitleId,
+                                timelineResult.sourceId,
+                                startTimeUs,
+                                endTimeUs
+                        );
+
+                if (updatedSuccessfully) {
+                    SubtitleRecord updated =
+                            subtitleRecords.getById(record.subtitleId);
+
+                    if (updated != null) {
+                        record = updated;
+                        updateSubtitleDisplay(updated);
+                    }
                 }
-            }
 
-        } catch (Throwable timelineSaveError) {
-            Log.w(TAG,
-                    "Unable to persist subtitle timeline; "
-                            + "English subtitle is preserved",
-                    timelineSaveError);
+            } catch (Throwable timelineSaveError) {
+                Log.w(TAG,
+                        "Unable to persist subtitle timeline; "
+                                + "English subtitle is preserved",
+                        timelineSaveError);
+            }
         }
     }
 
@@ -330,7 +345,6 @@ public void onResult(SpeechResult result) {
                             : timelineResult.timeQuality)
                     + " text=" + record.englishText);
 }
-
 
             @Override
             public void onError(
