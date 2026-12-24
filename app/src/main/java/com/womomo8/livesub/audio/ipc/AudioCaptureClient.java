@@ -352,7 +352,11 @@ public final class AudioCaptureClient {
                     Context.BIND_AUTO_CREATE
             );
 
-        } catch (Throwable error) {
+        } catch (Exception error) {
+            finishLocalResources();
+            throw error;
+
+        } catch (Error error) {
             finishLocalResources();
             throw error;
         }
