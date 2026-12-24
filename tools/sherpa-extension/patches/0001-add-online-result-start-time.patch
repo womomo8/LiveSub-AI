@@ -2,7 +2,7 @@
 diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 --- a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 +++ b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
-@@ -5,14 +5,16 @@
+@@ -5,12 +5,14 @@
  public class OnlineRecognizerResult {
      private final String text;
      private final String[] tokens;
@@ -20,7 +20,7 @@ diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineReco
      }
 
      public String getText() {
-@@ -26,9 +28,13 @@
+@@ -26,8 +28,12 @@
      public float[] getTimestamps() {
          return timestamps;
      }
@@ -37,19 +37,23 @@ diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineReco
 diff --git a/sherpa-onnx/jni/online-recognizer.cc b/sherpa-onnx/jni/online-recognizer.cc
 --- a/sherpa-onnx/jni/online-recognizer.cc
 +++ b/sherpa-onnx/jni/online-recognizer.cc
-@@ -402,9 +402,9 @@
+@@ -402,7 +402,7 @@
      return nullptr;
    }
 
--  // Find the constructor: (String, String[], float[], float[])V
-+  // Find the constructor: (String, String[], float[], float[], float)V
+   // Find the OnlineRecognizerResult class
+   jclass cls = env->FindClass("com/k2fsa/sherpa/onnx/OnlineRecognizerResult");
+   if (cls == nullptr) {
+     SHERPA_ONNX_LOGE("Failed to find class OnlineRecognizerResult");
+     return nullptr;
+   }
+
+   // Find the constructor: (String, String[], float[], float[])V
    jmethodID ctor = env->GetMethodID(
 -      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[F)V");
 +      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[FF)V");
 
-   // text
-   jstring text = SafeNewStringUTF(env, result.text);
-@@ -430,7 +430,8 @@
+@@ -430,5 +430,6 @@
    env->SetFloatArrayRegion(ys_probs, 0, result.ys_probs.size(),
                             result.ys_probs.data());
 
@@ -57,5 +61,3 @@ diff --git a/sherpa-onnx/jni/online-recognizer.cc b/sherpa-onnx/jni/online-recog
 -  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs);
 +  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs,
 +                               result.start_time);
-
-   // Delete local references
