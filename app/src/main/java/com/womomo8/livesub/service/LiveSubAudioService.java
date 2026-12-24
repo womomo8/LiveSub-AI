@@ -259,22 +259,29 @@ public final class LiveSubAudioService extends Service {
                         && timelineResult.startTimeUs
                                 != SpeechTimelineResult.UNKNOWN_TIME_US) {
 
-                    subtitleRecords.updateTimeline(
-                            result.sessionId,
-                            result.generation,
-                            record.subtitleId,
-                            timelineResult.sourceId,
-                            timelineResult.startTimeUs,
-                            timelineResult.endTimeUs
-                    );
+                    try {
+                        subtitleRecords.updateTimeline(
+                                result.sessionId,
+                                result.generation,
+                                record.subtitleId,
+                                timelineResult.sourceId,
+                                timelineResult.startTimeUs,
+                                timelineResult.endTimeUs
+                        );
 
-                    SubtitleRecord updated =
-                            subtitleRecords.getById(record.subtitleId);
+                        SubtitleRecord updated =
+                                subtitleRecords.getById(record.subtitleId);
 
-                    if (updated != null) {
-                        record = updated;
+                        if (updated != null) {
+                            record = updated;
+                        }
+
+                    } catch (RuntimeException timelineSaveError) {
+                        Log.w(TAG,
+                                "Unable to persist subtitle timeline; "
+                                        + "English subtitle is preserved",
+                                timelineSaveError);
                     }
-                }
 
                 Log.i(TAG,
                         (result.isFinal
