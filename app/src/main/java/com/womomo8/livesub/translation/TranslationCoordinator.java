@@ -18,6 +18,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Coordinates asynchronous Chinese translation tasks.
@@ -35,9 +36,6 @@ public final class TranslationCoordinator implements AutoCloseable {
 
     private static final int MAX_PENDING_TASKS = 2;
 
-    /**
-     * Replaceable translation engine boundary.
-     */
     public interface Engine {
 
         String translate(
@@ -46,28 +44,11 @@ public final class TranslationCoordinator implements AutoCloseable {
                 String targetLanguage
         ) throws Exception;
 
-        /**
-         * Requests cancellation of the current translation.
-         *
-         * This method must be thread-safe because it may be called
-         * from a different thread while translate() is executing.
-         */
         void cancel();
 
-        /**
-         * Releases engine resources.
-         *
-         * This method is called only after the translation worker
-         * has actually terminated.
-         */
         void close();
     }
 
-    /**
-     * Receives successfully persisted subtitle updates.
-     *
-     * The listener must not modify subtitle records directly.
-     */
     public interface Listener {
 
         void onRecordUpdated(SubtitleRecord record);
@@ -92,6 +73,12 @@ public final class TranslationCoordinator implements AutoCloseable {
      */
     private final CountDownLatch closeCompleted =
             new CountDownLatch(1);
+
+    /*
+     * Identifies the executor worker so it can never wait for itself.
+     */
+    private final AtomicReference<Thread> workerThread =
+            new AtomicReference<>();
 
     private final Map<String, TranslationTask> tasksBySubtitle =
             new HashMap<>();
@@ -129,6 +116,7 @@ public final class TranslationCoordinator implements AutoCloseable {
             );
 
             thread.setDaemon(true);
+            workerThread.set(thread);
             return thread;
         };
 
@@ -145,11 +133,6 @@ public final class TranslationCoordinator implements AutoCloseable {
         );
     }
 
-    /**
-     * Activates one exact playback session.
-     *
-     * Tasks belonging to the previous session are cancelled.
-     */
     public void setActiveSession(
             String sessionId,
             long generation) {
@@ -179,9 +162,6 @@ public final class TranslationCoordinator implements AutoCloseable {
         notifyRecordsUpdated(changedRecords);
     }
 
-    /**
-     * Clears a session only when both identity fields match.
-     */
     public void clearActiveSession(
             String sessionId,
             long generation) {
@@ -208,12 +188,6 @@ public final class TranslationCoordinator implements AutoCloseable {
         notifyRecordsUpdated(changedRecords);
     }
 
-    /**
-     * Submits one stable or final English subtitle.
-     *
-     * Partial recognition text is deliberately excluded to avoid
-     * wasting inference resources on rapidly changing text.
-     */
     public boolean submit(SubtitleRecord record) {
 
         if (record == null) {
@@ -340,9 +314,6 @@ public final class TranslationCoordinator implements AutoCloseable {
             }
         }
 
-        /*
-         * Listener callbacks must run outside the coordinator lock.
-         */
         if (queueRejected) {
             notifyRecordUpdated(queuedRecord);
 
@@ -724,19 +695,25 @@ public final class TranslationCoordinator implements AutoCloseable {
     /**
      * Closes the coordinator and releases the native engine.
      *
-     * IMPORTANT:
-     * This method waits for the translation worker to terminate.
-     * It must only be called from a background shutdown thread,
-     * never from the Android main thread.
+     * This method must only be called from a background shutdown
+     * thread, never from the Android main thread or translation worker.
      *
-     * The subtitle database must remain open until this method
-     * returns.
-     *
-     * Concurrent callers wait for the first close operation
-     * to finish completely.
+     * The subtitle database must remain open until this method returns.
      */
     @Override
     public void close() {
+
+        /*
+         * The executor worker cannot close its own coordinator:
+         * waiting for executor termination from that thread would
+         * deadlock. Reject this call before changing coordinator state.
+         */
+        if (Thread.currentThread() == workerThread.get()) {
+            throw new IllegalStateException(
+                    "TranslationCoordinator.close() must not run "
+                            + "on its translation worker"
+            );
+        }
 
         boolean performClose = false;
 
@@ -746,12 +723,23 @@ public final class TranslationCoordinator implements AutoCloseable {
                 closed = true;
                 performClose = true;
 
-                cancelAllTasksLocked(
-                        new ArrayList<>()
-                );
-
                 activeSessionId = null;
                 activeGeneration = -1L;
+
+                /*
+                 * Cancellation and record persistence are best-effort.
+                 * A database/runtime failure here must not bypass the
+                 * executor shutdown and native-engine cleanup below.
+                 */
+                try {
+                    cancelAllTasksLocked(
+                            new ArrayList<>()
+                    );
+                } catch (Throwable error) {
+                    Log.e(TAG,
+                            "Unable to cancel all translation tasks",
+                            error);
+                }
             }
         }
 
@@ -785,9 +773,8 @@ public final class TranslationCoordinator implements AutoCloseable {
 
             /*
              * shutdownNow() interrupts the worker and removes queued
-             * tasks. Native inference may not stop immediately, so wait
-             * until the executor has actually terminated before closing
-             * the native engine or allowing its database to be closed.
+             * tasks. Do not close the native engine until the worker
+             * has actually terminated.
              */
             executor.shutdownNow();
 
@@ -802,34 +789,53 @@ public final class TranslationCoordinator implements AutoCloseable {
                 }
             }
 
-            try {
-                engine.close();
-            } catch (Throwable error) {
-                Log.e(TAG,
-                        "Unable to close translation engine",
-                        error);
-            }
+        } catch (Throwable error) {
 
-            Log.i(TAG,
-                    "Translation coordinator closed");
+            /*
+             * A failure to stop the executor means native resources
+             * must not be released while inference may still be using
+             * them. Log the failure; the executor shutdown APIs are
+             * expected not to throw under normal operation.
+             */
+            Log.e(TAG,
+                    "Unable to stop translation executor safely",
+                    error);
 
         } finally {
 
-            /*
-             * Release all concurrent close() callers only after
-             * executor termination and engine cleanup have finished.
-             */
-            closeCompleted.countDown();
+            try {
+                if (executor.isTerminated()) {
+                    try {
+                        engine.close();
+                    } catch (Throwable error) {
+                        Log.e(TAG,
+                                "Unable to close translation engine",
+                                error);
+                    }
+                } else {
+                    Log.e(TAG,
+                            "Translation executor did not terminate; "
+                                    + "native engine was not closed");
+                }
 
-            if (interrupted) {
-                Thread.currentThread().interrupt();
+                Log.i(TAG,
+                        "Translation coordinator close finished");
+
+            } finally {
+
+                /*
+                 * Wake concurrent close() callers only after the
+                 * shutdown attempt and any safe engine cleanup.
+                 */
+                closeCompleted.countDown();
+
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
+                }
             }
         }
     }
 
-    /**
-     * Immutable identity and input snapshot for one translation.
-     */
     private static final class TranslationTask {
 
         final String taskId;
