@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub;
 
 import android.Manifest;
@@ -14,6 +15,8 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.womomo8.livesub.service.LiveSubAudioService;
+import com.womomo8.livesub.subtitle.display.SubtitleDisplayController;
+import com.womomo8.livesub.subtitle.display.SubtitleDisplayPreferences;
 import com.womomo8.livesub.translation.VoxNexusModelManager;
 
 import java.io.File;
@@ -42,6 +45,7 @@ public final class MainActivity extends Activity {
 
     private TextView status;
     private TextView modelStatus;
+    private TextView displayModeStatus;
 
     private Button startButton;
     private Button importModelButton;
@@ -62,6 +66,39 @@ public final class MainActivity extends Activity {
         title.setTextSize(25);
         title.setGravity(Gravity.CENTER_VERTICAL);
         root.addView(title);
+
+        TextView displayTitle = new TextView(this);
+        displayTitle.setText("字幕显示模式");
+        displayTitle.setTextSize(18);
+        root.addView(displayTitle);
+
+        displayModeStatus = new TextView(this);
+        displayModeStatus.setTextSize(15);
+        root.addView(displayModeStatus);
+
+        addDisplayModeButton(
+                root,
+                "仅英文",
+                SubtitleDisplayController.DisplayMode.ENGLISH_ONLY
+        );
+
+        addDisplayModeButton(
+                root,
+                "仅中文",
+                SubtitleDisplayController.DisplayMode.CHINESE_ONLY
+        );
+
+        addDisplayModeButton(
+                root,
+                "中英双语",
+                SubtitleDisplayController.DisplayMode.BILINGUAL
+        );
+
+        addDisplayModeButton(
+                root,
+                "关闭全部字幕",
+                SubtitleDisplayController.DisplayMode.OFF
+        );
 
         importModelButton = new Button(this);
         importModelButton.setText("导入翻译模型");
@@ -110,7 +147,82 @@ public final class MainActivity extends Activity {
             status.setText("状态：已请求停止");
         });
 
+        refreshDisplayModeStatus();
         refreshTranslationModelStatus();
+    }
+
+    /**
+     * 添加一个遥控器可以直接操作的显示模式按钮。
+     */
+    private void addDisplayModeButton(
+            LinearLayout root,
+            String title,
+            SubtitleDisplayController.DisplayMode mode) {
+
+        Button button = new Button(this);
+        button.setText(title);
+
+        button.setOnClickListener(v -> {
+
+            SubtitleDisplayPreferences.write(
+                    getApplicationContext(),
+                    mode
+            );
+
+            refreshDisplayModeStatus();
+
+            status.setText(
+                    "状态：字幕模式已切换为"
+                            + getDisplayModeLabel(mode)
+            );
+        });
+
+        root.addView(button);
+    }
+
+    /**
+     * 更新界面显示的当前模式。
+     */
+    private void refreshDisplayModeStatus() {
+
+        if (displayModeStatus == null) {
+            return;
+        }
+
+        SubtitleDisplayController.DisplayMode mode =
+                SubtitleDisplayPreferences.read(
+                        getApplicationContext()
+                );
+
+        displayModeStatus.setText(
+                "当前模式：" + getDisplayModeLabel(mode)
+        );
+    }
+
+    private String getDisplayModeLabel(
+            SubtitleDisplayController.DisplayMode mode) {
+
+        if (mode == null) {
+            return "中英双语";
+        }
+
+        switch (mode) {
+
+            case ENGLISH_ONLY:
+                return "仅英文";
+
+            case CHINESE_ONLY:
+                return "仅中文";
+
+            case BILINGUAL:
+                return "中英双语";
+
+            case OFF:
+                return "关闭全部字幕";
+
+            default:
+                return "中英双语";
+        }
     }
 
     /**
@@ -362,6 +474,8 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+
+        refreshDisplayModeStatus();
 
         if (!waitingForOverlayPermission) {
             return;
