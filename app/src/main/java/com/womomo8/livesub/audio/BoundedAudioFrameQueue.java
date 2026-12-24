@@ -9,6 +9,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *
  * A dropped block creates a discontinuity before the
  * next frame returned to the consumer.
+ *
+ * The queue records discontinuity facts only.
+ * Timeline segment identities are managed by LiveSubAudioService.
  */
 public final class BoundedAudioFrameQueue {
 
@@ -30,8 +33,8 @@ public final class BoundedAudioFrameQueue {
      * Adds a frame.
      *
      * If the queue is full, the oldest frame is discarded.
-     * The next frame returned by poll() will be marked
-     * as discontinuous.
+     * The next frame returned by poll() will carry the
+     * queue-overflow discontinuity reason.
      */
     public synchronized void offer(AudioFrame frame) {
         if (frame == null) {
@@ -56,6 +59,9 @@ public final class BoundedAudioFrameQueue {
      *
      * A pending discontinuity is attached here, rather
      * than to the newest frame added by the producer.
+     *
+     * The frame keeps its original timeline identity.
+     * The service decides whether a new segment is required.
      */
     public synchronized AudioFrame poll() {
         AudioFrame frame = queue.poll();
@@ -64,28 +70,32 @@ public final class BoundedAudioFrameQueue {
             return null;
         }
 
-        if (discontinuityPending) {
-            discontinuityPending = false;
-
-            if (!frame.discontinuity) {
-                return new AudioFrame(
-                        frame.sessionId,
-                        frame.generation,
-                        frame.sourceId,
-                        frame.sequence,
-                        frame.timestampUs,
-                        frame.sampleRate,
-                        frame.channels,
-                        frame.encoding,
-                        frame.pcm16,
-                        frame.sampleCount,
-                        frame.sourceSampleFrameIndex,
-                        true
-                );
-            }
+        if (!discontinuityPending) {
+            return frame;
         }
 
-        return frame;
+        discontinuityPending = false;
+
+        String queueReason =
+                AudioFrame.DISCONTINUITY_REASON_QUEUE_OVERFLOW;
+
+        String combinedReason;
+
+        if (frame.discontinuityReason == null
+                || frame.discontinuityReason.isEmpty()) {
+            combinedReason = queueReason;
+        } else if (frame.discontinuityReason.contains(queueReason)) {
+            combinedReason = frame.discontinuityReason;
+        } else {
+            combinedReason =
+                    frame.discontinuityReason + "|" + queueReason;
+        }
+
+        return frame.copyWithTimelineSegment(
+                frame.timelineSegmentId,
+                true,
+                combinedReason
+        );
     }
 
     public synchronized int size() {
