@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -68,6 +69,22 @@ public final class SubtitleRecordDatabase extends SQLiteOpenHelper {
 
     private static final String COLUMN_UPDATED_AT =
             "updated_at";
+
+    private static final String[] RECORD_COLUMNS = {
+            COLUMN_SUBTITLE_ID,
+            COLUMN_SESSION_ID,
+            COLUMN_GENERATION,
+            COLUMN_SOURCE_ID,
+            COLUMN_START_TIME_US,
+            COLUMN_END_TIME_US,
+            COLUMN_ENGLISH_TEXT,
+            COLUMN_CHINESE_TEXT,
+            COLUMN_ENGLISH_STATUS,
+            COLUMN_CHINESE_STATUS,
+            COLUMN_SUBTITLE_VERSION,
+            COLUMN_CREATED_AT,
+            COLUMN_UPDATED_AT
+    };
 
     public SubtitleRecordDatabase(Context context) {
         super(
@@ -261,34 +278,140 @@ public final class SubtitleRecordDatabase extends SQLiteOpenHelper {
     }
 
     /**
-     * 加载全部已保存字幕记录。
-     *
-     * 按创建时间升序恢复。
-     * 不恢复任何活动会话或 ASR 片段状态。
+     * 根据 subtitleId 直接读取一条字幕记录。
      */
-    public synchronized List<SubtitleRecord> loadAll() {
+    public synchronized SubtitleRecord getById(
+            String subtitleId) {
 
-        List<SubtitleRecord> records = new ArrayList<>();
-
-        String[] columns = {
-                COLUMN_SUBTITLE_ID,
-                COLUMN_SESSION_ID,
-                COLUMN_GENERATION,
-                COLUMN_SOURCE_ID,
-                COLUMN_START_TIME_US,
-                COLUMN_END_TIME_US,
-                COLUMN_ENGLISH_TEXT,
-                COLUMN_CHINESE_TEXT,
-                COLUMN_ENGLISH_STATUS,
-                COLUMN_CHINESE_STATUS,
-                COLUMN_SUBTITLE_VERSION,
-                COLUMN_CREATED_AT,
-                COLUMN_UPDATED_AT
-        };
+        if (subtitleId == null
+                || subtitleId.length() == 0) {
+            return null;
+        }
 
         Cursor cursor = getReadableDatabase().query(
                 TABLE_RECORDS,
-                columns,
+                RECORD_COLUMNS,
+                COLUMN_SUBTITLE_ID + " = ?",
+                new String[]{subtitleId},
+                null,
+                null,
+                null,
+                "1"
+        );
+
+        try {
+            if (!cursor.moveToFirst()) {
+                return null;
+            }
+
+            return readRecord(cursor);
+
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /**
+     * 分页读取全部历史字幕记录。
+     *
+     * 按创建时间升序排列。
+     * 使用 rowid 作为相同创建时间时的稳定排序依据。
+     *
+     * pageSize 必须大于 0。
+     * offset 不得小于 0。
+     */
+    public synchronized List<SubtitleRecord> loadPage(
+            int pageSize,
+            int offset) {
+
+        validatePageArguments(pageSize, offset);
+
+        Cursor cursor = getReadableDatabase().query(
+                TABLE_RECORDS,
+                RECORD_COLUMNS,
+                null,
+                null,
+                null,
+                null,
+                COLUMN_CREATED_AT + " ASC, rowid ASC",
+                pageSize + " OFFSET " + offset
+        );
+
+        return readRecords(cursor);
+    }
+
+    /**
+     * 分页读取指定会话和代次的字幕记录。
+     *
+     * 不读取其他会话的数据。
+     */
+    public synchronized List<SubtitleRecord> loadBySessionPage(
+            String sessionId,
+            long generation,
+            int pageSize,
+            int offset) {
+
+        if (sessionId == null
+                || sessionId.length() == 0
+                || generation < 0L) {
+            return Collections.emptyList();
+        }
+
+        validatePageArguments(pageSize, offset);
+
+        Cursor cursor = getReadableDatabase().query(
+                TABLE_RECORDS,
+                RECORD_COLUMNS,
+                COLUMN_SESSION_ID + " = ? AND "
+                        + COLUMN_GENERATION + " = ?",
+                new String[]{
+                        sessionId,
+                        String.valueOf(generation)
+                },
+                null,
+                null,
+                COLUMN_CREATED_AT + " ASC, rowid ASC",
+                pageSize + " OFFSET " + offset
+        );
+
+        return readRecords(cursor);
+    }
+
+    /**
+     * 查询全部字幕记录数量。
+     *
+     * 不加载字幕正文，不创建历史记录列表。
+     */
+    public synchronized long countAll() {
+
+        Cursor cursor = getReadableDatabase().rawQuery(
+                "SELECT COUNT(*) FROM " + TABLE_RECORDS,
+                null
+        );
+
+        try {
+            if (cursor.moveToFirst()) {
+                return cursor.getLong(0);
+            }
+
+            return 0L;
+
+        } finally {
+            cursor.close();
+        }
+    }
+
+    /**
+     * 加载全部已保存字幕记录。
+     *
+     * 仅保留给尚未完成分页迁移的旧调用方使用。
+     * 新代码应优先使用 loadPage 或 loadBySessionPage。
+     */
+    public synchronized List<SubtitleRecord> loadAll() {
+
+        Cursor cursor = getReadableDatabase().query(
+                TABLE_RECORDS,
+                RECORD_COLUMNS,
                 null,
                 null,
                 null,
@@ -296,100 +419,137 @@ public final class SubtitleRecordDatabase extends SQLiteOpenHelper {
                 COLUMN_CREATED_AT + " ASC, rowid ASC"
         );
 
+        return readRecords(cursor);
+    }
+
+    /**
+     * 将查询结果读取为 SubtitleRecord 列表。
+     *
+     * Cursor 必须在本方法中关闭。
+     */
+    private List<SubtitleRecord> readRecords(Cursor cursor) {
+
+        List<SubtitleRecord> records = new ArrayList<>();
+
         try {
             while (cursor.moveToNext()) {
-
-                SubtitleRecord record = new SubtitleRecord(
-                        cursor.getString(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_SUBTITLE_ID
-                                )
-                        ),
-
-                        cursor.getString(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_SESSION_ID
-                                )
-                        ),
-
-                        cursor.getLong(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_GENERATION
-                                )
-                        ),
-
-                        cursor.getString(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_SOURCE_ID
-                                )
-                        ),
-
-                        cursor.getLong(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_START_TIME_US
-                                )
-                        ),
-
-                        cursor.getLong(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_END_TIME_US
-                                )
-                        ),
-
-                        cursor.getString(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_ENGLISH_TEXT
-                                )
-                        ),
-
-                        cursor.getString(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_CHINESE_TEXT
-                                )
-                        ),
-
-                        SubtitleRecord.EnglishStatus.valueOf(
-                                cursor.getString(
-                                        cursor.getColumnIndexOrThrow(
-                                                COLUMN_ENGLISH_STATUS
-                                        )
-                                )
-                        ),
-
-                        SubtitleRecord.ChineseStatus.valueOf(
-                                cursor.getString(
-                                        cursor.getColumnIndexOrThrow(
-                                                COLUMN_CHINESE_STATUS
-                                        )
-                                )
-                        ),
-
-                        cursor.getLong(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_SUBTITLE_VERSION
-                                )
-                        ),
-
-                        cursor.getLong(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_CREATED_AT
-                                )
-                        ),
-
-                        cursor.getLong(
-                                cursor.getColumnIndexOrThrow(
-                                        COLUMN_UPDATED_AT
-                                )
-                        )
-                );
-
-                records.add(record);
+                records.add(readRecord(cursor));
             }
 
         } finally {
             cursor.close();
         }
 
-        return records;
+        return Collections.unmodifiableList(records);
+    }
+
+    /**
+     * 从当前 Cursor 行构建不可变字幕记录。
+     */
+    private SubtitleRecord readRecord(Cursor cursor) {
+
+        return new SubtitleRecord(
+                cursor.getString(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_SUBTITLE_ID
+                        )
+                ),
+
+                cursor.getString(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_SESSION_ID
+                        )
+                ),
+
+                cursor.getLong(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_GENERATION
+                        )
+                ),
+
+                cursor.getString(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_SOURCE_ID
+                        )
+                ),
+
+                cursor.getLong(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_START_TIME_US
+                        )
+                ),
+
+                cursor.getLong(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_END_TIME_US
+                        )
+                ),
+
+                cursor.getString(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_ENGLISH_TEXT
+                        )
+                ),
+
+                cursor.getString(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_CHINESE_TEXT
+                        )
+                ),
+
+                SubtitleRecord.EnglishStatus.valueOf(
+                        cursor.getString(
+                                cursor.getColumnIndexOrThrow(
+                                        COLUMN_ENGLISH_STATUS
+                                )
+                        )
+                ),
+
+                SubtitleRecord.ChineseStatus.valueOf(
+                        cursor.getString(
+                                cursor.getColumnIndexOrThrow(
+                                        COLUMN_CHINESE_STATUS
+                                )
+                        )
+                ),
+
+                cursor.getLong(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_SUBTITLE_VERSION
+                        )
+                ),
+
+                cursor.getLong(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_CREATED_AT
+                        )
+                ),
+
+                cursor.getLong(
+                        cursor.getColumnIndexOrThrow(
+                                COLUMN_UPDATED_AT
+                        )
+                )
+        );
+    }
+
+    /**
+     * 校验分页参数。
+     */
+    private void validatePageArguments(
+            int pageSize,
+            int offset) {
+
+        if (pageSize <= 0) {
+            throw new IllegalArgumentException(
+                    "pageSize must be greater than zero"
+            );
+        }
+
+        if (offset < 0) {
+            throw new IllegalArgumentException(
+                    "offset must not be negative"
+            );
+        }
     }
 }
