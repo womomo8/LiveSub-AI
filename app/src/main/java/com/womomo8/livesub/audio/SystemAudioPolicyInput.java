@@ -16,7 +16,7 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Android 9 REMOTE_SUBMIX adapter based on the separately device-tested diagnostic path. */
+/** Android 9 REMOTE_SUBMIX adapter; target-device behavior is not yet verified. */
 public final class SystemAudioPolicyInput implements AudioInput {
     private static final int SAMPLE_RATE = 48000;
     private static final int READ_SHORTS = 4096;
