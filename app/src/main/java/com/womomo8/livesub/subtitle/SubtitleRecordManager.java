@@ -32,6 +32,9 @@ public final class SubtitleRecordManager {
 
     private final SubtitleRecordDatabase database;
 
+    // Prevent late asynchronous callbacks from reopening the database.
+    private boolean closed;
+
     /**
      * 当前有效播放会话。
      */
@@ -75,6 +78,12 @@ public final class SubtitleRecordManager {
      * 关闭数据库连接。
      */
     public synchronized void close() {
+        if (closed) {
+            return;
+        }
+
+        // Set the state before closing so later calls are rejected.
+        closed = true;
         database.close();
     }
 
@@ -86,6 +95,12 @@ public final class SubtitleRecordManager {
     public synchronized void setActiveSession(
             String sessionId,
             long generation) {
+
+        if (closed) {
+            throw new IllegalStateException(
+                    "SubtitleRecordManager is closed"
+            );
+        }
 
         if (sessionId == null || sessionId.length() == 0) {
             throw new IllegalArgumentException("sessionId");
@@ -108,6 +123,10 @@ public final class SubtitleRecordManager {
     public synchronized void clearActiveSession(
             String sessionId,
             long generation) {
+
+        if (closed) {
+            return;
+        }
 
         if (isActiveSession(sessionId, generation)) {
             activeSessionId = null;
@@ -139,6 +158,10 @@ public final class SubtitleRecordManager {
     public synchronized SubtitleRecord acceptResult(
             SpeechResult result,
             String sourceId) {
+
+        if (closed) {
+            return null;
+        }
 
         if (result == null) {
             return null;
@@ -300,6 +323,10 @@ public final class SubtitleRecordManager {
             String chineseText,
             SubtitleRecord.ChineseStatus chineseStatus) {
 
+        if (closed) {
+            return false;
+        }
+
         if (sessionId == null
                 || subtitleId == null
                 || chineseStatus == null
@@ -379,6 +406,10 @@ public final class SubtitleRecordManager {
             String sourceId,
             long startTimeUs,
             long endTimeUs) {
+
+        if (closed) {
+            return false;
+        }
 
         if (sessionId == null || subtitleId == null) {
             return false;
