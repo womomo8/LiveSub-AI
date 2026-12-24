@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.translation;
 
 import android.util.Log;
@@ -35,9 +36,6 @@ public final class TranslationCoordinator implements AutoCloseable {
 
     /**
      * Replaceable translation engine boundary.
-     *
-     * The concrete implementation will be connected to the
-     * VoxNexus native translation engine.
      */
     public interface Engine {
 
@@ -715,6 +713,17 @@ public final class TranslationCoordinator implements AutoCloseable {
         }
     }
 
+    /**
+     * Closes the coordinator and releases the native engine.
+     *
+     * IMPORTANT:
+     * This method waits for the translation worker to terminate.
+     * It must only be called from a background shutdown thread,
+     * never from the Android main thread.
+     *
+     * The subtitle database must remain open until this method
+     * returns.
+     */
     @Override
     public void close() {
 
@@ -734,53 +743,41 @@ public final class TranslationCoordinator implements AutoCloseable {
             activeGeneration = -1L;
         }
 
+        /*
+         * shutdownNow() interrupts the worker and removes queued
+         * tasks. Native inference may not stop immediately, so wait
+         * until the executor has actually terminated before closing
+         * the native engine or allowing its database to be closed.
+         */
         executor.shutdownNow();
 
-        /*
-         * Native translation may not stop immediately when its worker
-         * is interrupted. Never close the engine while translate() may
-         * still be executing; defer engine.close() until the executor
-         * has actually terminated.
-         */
-        Thread cleanupThread = new Thread(
-                () -> {
-                    boolean interrupted = false;
+        boolean interrupted = false;
 
-                    while (!executor.isTerminated()) {
-                        try {
-                            executor.awaitTermination(
-                                    1L,
-                                    TimeUnit.SECONDS
-                            );
-                        } catch (InterruptedException error) {
-                            interrupted = true;
-                        }
-                    }
+        while (!executor.isTerminated()) {
+            try {
+                executor.awaitTermination(
+                        1L,
+                        TimeUnit.SECONDS
+                );
+            } catch (InterruptedException error) {
+                interrupted = true;
+            }
+        }
 
-                    try {
-                        engine.close();
-                    } catch (Throwable error) {
-                        Log.e(TAG,
-                                "Unable to close translation engine",
-                                error);
-                    }
-
-                    Log.i(TAG,
-                            "Translation coordinator closed");
-
-                    if (interrupted) {
-                        Thread.currentThread().interrupt();
-                    }
-                },
-                "LiveSub-Translation-Cleanup"
-        );
-
-        cleanupThread.setDaemon(true);
-        cleanupThread.start();
+        try {
+            engine.close();
+        } catch (Throwable error) {
+            Log.e(TAG,
+                    "Unable to close translation engine",
+                    error);
+        }
 
         Log.i(TAG,
-                "Translation shutdown requested; "
-                        + "engine cleanup will follow worker termination");
+                "Translation coordinator closed");
+
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     /**
