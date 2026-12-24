@@ -223,11 +223,32 @@ public final class SubtitleRecord {
             long newStartTimeUs,
             long newEndTimeUs) {
 
+        return withTimeline(
+                sourceId,
+                newStartTimeUs,
+                newEndTimeUs
+        );
+    }
+
+    /**
+     * Updates the audio source and timeline positions.
+     *
+     * A null sourceId means the source is unavailable and preserves
+     * the source already stored on this record.
+     */
+    public SubtitleRecord withTimeline(
+            String newSourceId,
+            long newStartTimeUs,
+            long newEndTimeUs) {
+
+        String resolvedSourceId =
+                newSourceId == null ? sourceId : newSourceId;
+
         return new SubtitleRecord(
                 subtitleId,
                 sessionId,
                 generation,
-                sourceId,
+                resolvedSourceId,
                 newStartTimeUs,
                 newEndTimeUs,
                 englishText,
