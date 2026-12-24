@@ -1,28 +1,62 @@
+
 diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 --- a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 +++ b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
-@@ -9,0 +10 @@
+@@ -5,12 +5,14 @@
+ public class OnlineRecognizerResult {
+     private final String text;
+     private final String[] tokens;
+     private final float[] timestamps;
+     private final float[] ysProbs;
 +    private final float startTime;
-@@ -11 +12 @@
+
 -    public OnlineRecognizerResult(String text, String[] tokens, float[] timestamps, float[] ysProbs) {
 +    public OnlineRecognizerResult(String text, String[] tokens, float[] timestamps, float[] ysProbs, float startTime) {
-@@ -15,0 +17 @@
+         this.text = text;
+         this.tokens = tokens;
+         this.timestamps = timestamps;
+         this.ysProbs = ysProbs;
 +        this.startTime = startTime;
-@@ -32,0 +35,4 @@
+     }
+
+     public String getText() {
+@@ -26,9 +28,13 @@
+     public float[] getTimestamps() {
+         return timestamps;
+     }
+
+     public float[] getYsProbs() {
+         return ysProbs;
+     }
+
 +    public float getStartTime() {
 +        return startTime;
 +    }
 +
+ }
 diff --git a/sherpa-onnx/jni/online-recognizer.cc b/sherpa-onnx/jni/online-recognizer.cc
 --- a/sherpa-onnx/jni/online-recognizer.cc
 +++ b/sherpa-onnx/jni/online-recognizer.cc
-@@ -405 +405 @@
+@@ -402,9 +402,9 @@
+     return nullptr;
+   }
+
 -  // Find the constructor: (String, String[], float[], float[])V
 +  // Find the constructor: (String, String[], float[], float[], float)V
-@@ -407 +407 @@
+   jmethodID ctor = env->GetMethodID(
 -      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[F)V");
 +      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[FF)V");
-@@ -434 +434,2 @@
+
+   // text
+   jstring text = SafeNewStringUTF(env, result.text);
+@@ -430,7 +430,8 @@
+   env->SetFloatArrayRegion(ys_probs, 0, result.ys_probs.size(),
+                            result.ys_probs.data());
+
+   // Construct and return OnlineRecognizerResult
 -  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs);
 +  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs,
 +                               result.start_time);
+
+   // Delete local references
+   env->DeleteLocalRef(text);
