@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.audio;
 
 import android.content.Context;
@@ -148,8 +149,21 @@ public final class SystemAudioPolicyInput implements AudioInput {
             while (running.get()) {
                 AudioRecord active = record;
                 if (active == null) break;
-                int count = active.read(buffer, 0, buffer.length, AudioRecord.READ_NON_BLOCKING);
+
+                int count = active.read(
+                        buffer,
+                        0,
+                        buffer.length,
+                        AudioRecord.READ_NON_BLOCKING
+                );
+
                 if (count > 0) {
+                    // Capture the monotonic clock immediately after read() returns.
+                    // Do this before PCM validation and copying so those operations
+                    // do not shift the estimated audio block start time.
+                    long readCompletedTimeUs =
+                            SystemClock.elapsedRealtimeNanos() / 1000L;
+
                     if ((count % 2) != 0) {
                         throw new IllegalStateException(
                                 "Incomplete stereo PCM sample frame: " + count);
@@ -171,7 +185,7 @@ public final class SystemAudioPolicyInput implements AudioInput {
                                 activeSession.generation,
                                 "system-audio",
                                 sequence++,
-                                SystemClock.elapsedRealtimeNanos() / 1000L,
+                                readCompletedTimeUs,
                                 SAMPLE_RATE,
                                 2,
                                 AudioFormat.ENCODING_PCM_16BIT,
