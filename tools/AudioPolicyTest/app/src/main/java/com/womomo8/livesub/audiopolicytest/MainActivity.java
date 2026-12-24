@@ -421,9 +421,18 @@ public final class MainActivity extends Activity {
                     blocks, totalSamples, ratio, rms, peak
             ));
 
-            logLine("AudioTimestamp汇总：calls=" +
-                    timestampState.calls +
-                    " success=" + timestampState.successes + "\n");
+            logLine("AudioTimestamp汇总：" +
+                    "calls=" + timestampState.calls +
+                    " apiSuccesses=" + timestampState.apiSuccesses +
+                    " validTimestamps=" + timestampState.validTimestampCount +
+                    " apiFailures=" + timestampState.apiFailureCount +
+                    " invalidFields=" + timestampState.invalidFieldCount +
+                    " exceptions=" + timestampState.exceptionCount +
+                    " framePositionRegressions=" +
+                    timestampState.framePositionRegressionCount +
+                    " nanoTimeRegressions=" +
+                    timestampState.nanoTimeRegressionCount +
+                    "\n");
 
             if (pendingShorts != 0) {
                 logLine("注意：结束时存在未组成完整双声道帧的剩余采样数=" +
@@ -494,7 +503,14 @@ public final class MainActivity extends Activity {
 
     private static final class TimestampProbeState {
         long calls;
-        long successes;
+        long apiSuccesses;
+        long validTimestampCount;
+        long apiFailureCount;
+        long invalidFieldCount;
+        long exceptionCount;
+        long framePositionRegressionCount;
+        long nanoTimeRegressionCount;
+
         long previousFramePosition = -1L;
         long previousNanoTime = -1L;
         long previousReadFrames = -1L;
@@ -518,6 +534,8 @@ public final class MainActivity extends Activity {
                     AudioTimestamp.TIMEBASE_BOOTTIME
             );
         } catch (Throwable t) {
+            state.exceptionCount++;
+
             return "AudioTimestamp读取异常（不影响PCM）：" +
                     describe(t) + "\n";
         }
@@ -526,22 +544,31 @@ public final class MainActivity extends Activity {
         long callCostUs =
                 (callEndNanos - callStartNanos) / 1000L;
 
-        if (status != 0) {
+        if (status != AudioRecord.SUCCESS) {
+            state.apiFailureCount++;
+
             return String.format(
                     Locale.US,
-                    "AudioTimestamp不可用：status=%d calls=%d success=%d callCostUs=%d\n",
+                    "AudioTimestamp不可用：status=%d calls=%d apiSuccesses=%d apiFailures=%d callCostUs=%d\n",
                     status,
                     state.calls,
-                    state.successes,
+                    state.apiSuccesses,
+                    state.apiFailureCount,
                     callCostUs
             );
         }
 
+        state.apiSuccesses++;
+
         if (timestamp.framePosition < 0 || timestamp.nanoTime <= 0) {
-            return "AudioTimestamp返回成功，但时间戳字段无效；不参与映射。\n";
+            state.invalidFieldCount++;
+
+            return "AudioTimestamp API返回成功，但字段无效：" +
+                    "framePosition=" + timestamp.framePosition +
+                    " nanoTime=" + timestamp.nanoTime + "\n";
         }
 
-        state.successes++;
+        state.validTimestampCount++;
 
         long midpointNanos =
                 callStartNanos + (callEndNanos - callStartNanos) / 2L;
@@ -569,17 +596,28 @@ public final class MainActivity extends Activity {
             long readFrameDelta =
                     totalFramesRead - state.previousReadFrames;
 
-            boolean monotonic =
-                    timestamp.framePosition >= state.previousFramePosition &&
+            boolean framePositionMonotonic =
+                    timestamp.framePosition >= state.previousFramePosition;
+
+            boolean nanoTimeMonotonic =
                     timestamp.nanoTime >= state.previousNanoTime;
+
+            if (!framePositionMonotonic) {
+                state.framePositionRegressionCount++;
+            }
+
+            if (!nanoTimeMonotonic) {
+                state.nanoTimeRegressionCount++;
+            }
 
             trend = String.format(
                     Locale.US,
-                    "frameDelta=%d timeDeltaUs=%d readFrameDelta=%d monotonic=%s",
+                    "frameDelta=%d timeDeltaUs=%d readFrameDelta=%d framePositionMonotonic=%s nanoTimeMonotonic=%s",
                     frameDelta,
                     timeDeltaUs,
                     readFrameDelta,
-                    monotonic
+                    framePositionMonotonic,
+                    nanoTimeMonotonic
             );
         }
 
