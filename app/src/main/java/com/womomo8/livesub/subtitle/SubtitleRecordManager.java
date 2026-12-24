@@ -255,20 +255,33 @@ public final class SubtitleRecordManager {
         }
 
         /*
-         * 新 revision 必须对应真正的文本变化。
+         * 新 revision 必须对应真正的文本变化，
+         * 并且必须严格增加 1。
          */
-        if (result.revision > state.lastRevision
-                && state.lastText.equals(result.text)) {
-            return null;
+        if (result.revision > state.lastRevision) {
+            if (result.revision != state.lastRevision + 1L) {
+                return null;
+            }
+
+            if (state.lastText.equals(result.text)) {
+                return null;
+            }
         }
 
         /*
          * 同一 revision 下，只允许状态向前变化。
-         * 例如 PARTIAL -> STABLE -> FINAL。
          */
         if (result.revision == state.lastRevision
                 && statusRank(newStatus)
                 < statusRank(state.lastStatus)) {
+            return null;
+        }
+
+        /*
+         * 文本和状态均未变化时，不产生无意义更新。
+         */
+        if (result.revision == state.lastRevision
+                && state.lastStatus == newStatus) {
             return null;
         }
 
@@ -280,10 +293,8 @@ public final class SubtitleRecordManager {
         }
 
         /*
-         * withEnglish 只会在英文文本真正变化时
-         * 增加 subtitleVersion。
-         *
-         * 仅状态变化不会增加 subtitleVersion。
+         * 仅英文文本变化时增加 subtitleVersion，
+         * 并使旧中文翻译失效。
          */
         SubtitleRecord updatedRecord =
                 oldRecord.withEnglish(
@@ -291,7 +302,7 @@ public final class SubtitleRecordManager {
                         newStatus
                 );
 
-        // 数据库写入成功后，才更新内存和片段状态。
+        // 必须先成功持久化，再更新内存状态。
         database.save(updatedRecord);
 
         records.put(
