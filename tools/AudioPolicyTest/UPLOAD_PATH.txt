@@ -1,10 +1,16 @@
-Repository: womomo8/LiveSub-AI
+项目：LiveSub AI 音频采集诊断工具
 
-1) Upload the contents of this folder to:
-   tools/AudioPolicyTest/
+1. 本目录内容对应仓库路径：
+   "tools/AudioPolicyTest/"
 
-2) Upload ci/audio-policy-test.yml to the repository root path:
-   .github/workflows/audio-policy-test.yml
+2. 实际 GitHub Actions 工作流位于：
+   ".github/workflows/audio-policy-test.yml"
 
-The workflow runs on the same push and builds the APK on GitHub Actions. It does not modify the device or boot image.
-The diagnostic APK is not the production LiveSub AI application.
+3. 根目录工作流仅支持手动启动，不会因提交代码或修改文件而自动构建 APK。
+
+4. "ci/audio-policy-test.yml" 是目录内保留的历史副本，不需要上传到根目录，也不是当前实际执行的工作流。
+
+5. 只有需要构建诊断 APK 时，才在 GitHub Actions 页面手动运行：
+   "Build AudioPolicy diagnostic APK"
+
+6. 本诊断工具不是 LiveSub AI 正式应用。上传、构建均不会修改设备系统分区或 boot.img。
