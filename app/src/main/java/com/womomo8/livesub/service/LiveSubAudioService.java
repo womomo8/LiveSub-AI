@@ -12,6 +12,7 @@ import android.os.Looper;
 import android.util.Log;
 
 import com.womomo8.livesub.audio.AudioFrame;
+import com.womomo8.livesub.audio.AudioTimelineAnchor;
 import com.womomo8.livesub.audio.AudioInput;
 import com.womomo8.livesub.audio.BoundedAudioFrameQueue;
 import com.womomo8.livesub.audio.SystemAudioPolicyInput;
@@ -21,6 +22,8 @@ import com.womomo8.livesub.speech.Pcm16AudioPreprocessor;
 import com.womomo8.livesub.speech.SherpaOnnxStreamingEngine;
 import com.womomo8.livesub.speech.SpeechEngine;
 import com.womomo8.livesub.speech.SpeechResult;
+import com.womomo8.livesub.speech.SpeechTimelineProcessor;
+import com.womomo8.livesub.speech.SpeechTimelineResult;
 import com.womomo8.livesub.subtitle.SubtitleRecord;
 import com.womomo8.livesub.subtitle.SubtitleRecordManager;
 
@@ -70,6 +73,10 @@ public final class LiveSubAudioService extends Service {
 
     private final Pcm16AudioPreprocessor preprocessor =
             new Pcm16AudioPreprocessor();
+
+    // Maps ASR stream timestamps to the original audio timeline.
+    private final SpeechTimelineProcessor timelineProcessor =
+            new SpeechTimelineProcessor();
 
     private long receivedFrames;
     private long submittedBlocks;
@@ -190,7 +197,20 @@ public final class LiveSubAudioService extends Service {
                     return;
                 }
 
-                // Validate and store the ASR result as a subtitle record.
+                // Time mapping is auxiliary. A mapping failure must never
+                // prevent the original English result from being stored.
+                SpeechTimelineResult timelineResult = null;
+
+                try {
+                    timelineResult =
+                            timelineProcessor.processResult(result);
+                } catch (Throwable timelineError) {
+                    Log.w(TAG,
+                            "Unable to map ASR result to audio timeline",
+                            timelineError);
+                }
+
+                // Always store the original ASR result first.
                 SubtitleRecord record =
                         subtitleRecords.acceptResult(result);
 
@@ -200,6 +220,27 @@ public final class LiveSubAudioService extends Service {
                                     + "segment=" + result.segmentId
                                     + " revision=" + result.revision);
                     return;
+                }
+
+                // Apply a valid start time without inventing an end time.
+                if (timelineResult != null
+                        && timelineResult.startTimeUs
+                                != SpeechTimelineResult.UNKNOWN_TIME_US) {
+
+                    subtitleRecords.updateTimeline(
+                            result.sessionId,
+                            result.generation,
+                            record.subtitleId,
+                            timelineResult.startTimeUs,
+                            timelineResult.endTimeUs
+                    );
+
+                    SubtitleRecord updated =
+                            subtitleRecords.getById(record.subtitleId);
+
+                    if (updated != null) {
+                        record = updated;
+                    }
                 }
 
                 Log.i(TAG,
@@ -212,6 +253,12 @@ public final class LiveSubAudioService extends Service {
                                 + " timeline=" + result.timelineSegmentId
                                 + " segment=" + result.segmentId
                                 + " revision=" + result.revision
+                                + " startTimeUs=" + record.startTimeUs
+                                + " endTimeUs=" + record.endTimeUs
+                                + " timeQuality="
+                                + (timelineResult == null
+                                        ? "UNAVAILABLE"
+                                        : timelineResult.timeQuality)
                                 + " text=" + record.englishText);
             }
 
@@ -557,6 +604,36 @@ public final class LiveSubAudioService extends Service {
             // valid output without submitting an empty ASR block.
             if (processed.samples.length == 0) {
                 return;
+            }
+
+            /*
+             * Register the mapping before enqueueing audio into Sherpa.
+             * The recognizer worker may emit a result immediately after
+             * accepting the block, so registration must happen first.
+             *
+             * Timeline failure is isolated: audio still proceeds to ASR.
+             */
+            AudioTimelineAnchor anchor = null;
+
+            try {
+                anchor = AudioTimelineAnchor.fromReadCompletion(
+                        timelineFrame,
+                        currentTimelineSegmentId
+                );
+            } catch (Throwable timelineError) {
+                Log.w(TAG,
+                        "Unable to create audio timeline anchor",
+                        timelineError);
+            }
+
+            try {
+                // A null anchor deliberately marks this segment mapping
+                // unavailable instead of leaving an older mapping usable.
+                timelineProcessor.registerAudio(processed, anchor);
+            } catch (Throwable timelineError) {
+                Log.w(TAG,
+                        "Unable to register audio timeline mapping",
+                        timelineError);
             }
 
             if (engine == null) {
