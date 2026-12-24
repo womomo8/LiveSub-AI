@@ -351,8 +351,8 @@ LiveSub AI 按照最终产品架构实施，不开发只能演示局部功能的
 2. 提出替代方案。
 3. 分析模块和接口影响。
 4. 检查 Android 9、ARM32 和 2GB RAM 兼容性。
-5. 更新 ARCHITECTURE_DECISIONS.md。
-6. 必要时更新 ARCHITECTURE.md 和 TECHNICAL_DESIGN.md。
+5. 按 AI_DEVELOPMENT_RULES.md 规定的变更纪律完成审查和确认。
+6. 只有涉及核心架构或核心数据契约时，才更新 ARCHITECTURE.md 或 CORE_DATA_CONTRACTS.md；阶段计划或验收条件发生变化时，再同步更新 ROADMAP.md。
 7. 完成审查后再实施。
 
 不得为了追赶阶段进度而把未通过的验收项目标记为完成。
