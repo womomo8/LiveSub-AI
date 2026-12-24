@@ -12,14 +12,17 @@ import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.womomo8.livesub.service.LiveSubAudioService;
+import com.womomo8.livesub.speech.SherpaOnnxModelManager;
 import com.womomo8.livesub.subtitle.display.SubtitleDisplayController;
 import com.womomo8.livesub.subtitle.display.SubtitleDisplayPreferences;
 import com.womomo8.livesub.translation.VoxNexusModelManager;
 
 import java.io.File;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -28,11 +31,6 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_RECORD_AUDIO = 2810;
     private static final int REQUEST_TRANSLATION_MODEL = 2811;
 
-    /*
-     * Model file operations must not run on the main thread.
-     * A single worker also prevents overlapping UI-triggered
-     * model checks and imports.
-     */
     private static final ExecutorService MODEL_EXECUTOR =
             Executors.newSingleThreadExecutor(runnable -> {
                 Thread thread = new Thread(
@@ -44,22 +42,31 @@ public final class MainActivity extends Activity {
             });
 
     private TextView status;
-    private TextView modelStatus;
+    private TextView englishModelStatus;
+    private TextView translationModelStatus;
     private TextView displayModeStatus;
 
     private Button startButton;
+    private Button englishDownloadButton;
+    private Button translationDownloadButton;
     private Button importModelButton;
 
     private boolean waitingForOverlayPermission;
-    private boolean modelImportInProgress;
+    private boolean modelOperationInProgress;
+    private boolean startCheckInProgress;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
 
+        ScrollView scrollView = new ScrollView(this);
+        scrollView.setFillViewport(true);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(20), dp(20), dp(20));
+        root.setPadding(dp(20), dp(20), dp(20), dp(24));
+
+        scrollView.addView(root);
 
         TextView title = new TextView(this);
         title.setText("LiveSub AI");
@@ -67,10 +74,7 @@ public final class MainActivity extends Activity {
         title.setGravity(Gravity.CENTER_VERTICAL);
         root.addView(title);
 
-        TextView displayTitle = new TextView(this);
-        displayTitle.setText("字幕显示模式");
-        displayTitle.setTextSize(18);
-        root.addView(displayTitle);
+        addSectionTitle(root, "字幕显示模式");
 
         displayModeStatus = new TextView(this);
         displayModeStatus.setTextSize(15);
@@ -100,29 +104,56 @@ public final class MainActivity extends Activity {
                 SubtitleDisplayController.DisplayMode.OFF
         );
 
+        addSectionTitle(root, "英文语音识别模型");
+
+        englishModelStatus = new TextView(this);
+        englishModelStatus.setTextSize(15);
+        englishModelStatus.setText("英文模型：正在检查");
+        root.addView(englishModelStatus);
+
+        englishDownloadButton = new Button(this);
+        englishDownloadButton.setText("下载英文识别模型");
+        root.addView(englishDownloadButton);
+
+        addSectionTitle(root, "中文翻译模型");
+
+        translationModelStatus = new TextView(this);
+        translationModelStatus.setTextSize(15);
+        translationModelStatus.setText("中文模型：正在检查");
+        root.addView(translationModelStatus);
+
+        translationDownloadButton = new Button(this);
+        translationDownloadButton.setText("下载中文翻译模型");
+        root.addView(translationDownloadButton);
+
         importModelButton = new Button(this);
-        importModelButton.setText("导入翻译模型");
+        importModelButton.setText("从本地导入中文翻译模型");
         root.addView(importModelButton);
 
-        modelStatus = new TextView(this);
-        modelStatus.setText("翻译模型：正在检查");
-        modelStatus.setTextSize(15);
-        root.addView(modelStatus);
+        addSectionTitle(root, "字幕服务");
 
         startButton = new Button(this);
         startButton.setText("启动字幕服务");
         root.addView(startButton);
 
-        Button stop = new Button(this);
-        stop.setText("停止字幕服务");
-        root.addView(stop);
+        Button stopButton = new Button(this);
+        stopButton.setText("停止字幕服务");
+        root.addView(stopButton);
 
         status = new TextView(this);
-        status.setText("状态：待机");
         status.setTextSize(15);
+        status.setText("状态：待机");
         root.addView(status);
 
-        setContentView(root);
+        setContentView(scrollView);
+
+        englishDownloadButton.setOnClickListener(
+                v -> downloadEnglishModel()
+        );
+
+        translationDownloadButton.setOnClickListener(
+                v -> downloadTranslationModel()
+        );
 
         importModelButton.setOnClickListener(
                 v -> openTranslationModelPicker()
@@ -132,7 +163,7 @@ public final class MainActivity extends Activity {
                 v -> requestAndStart()
         );
 
-        stop.setOnClickListener(v -> {
+        stopButton.setOnClickListener(v -> {
             Intent intent = new Intent(
                     this,
                     LiveSubAudioService.class
@@ -148,11 +179,22 @@ public final class MainActivity extends Activity {
         });
 
         refreshDisplayModeStatus();
-        refreshTranslationModelStatus();
+        refreshModelStatuses();
+    }
+
+    private void addSectionTitle(
+            LinearLayout root,
+            String titleText) {
+
+        TextView title = new TextView(this);
+        title.setText(titleText);
+        title.setTextSize(18);
+        title.setPadding(0, dp(18), 0, dp(6));
+        root.addView(title);
     }
 
     /**
-     * 添加一个遥控器可以直接操作的显示模式按钮。
+     * Adds a remote-control-friendly subtitle mode button.
      */
     private void addDisplayModeButton(
             LinearLayout root,
@@ -163,7 +205,6 @@ public final class MainActivity extends Activity {
         button.setText(title);
 
         button.setOnClickListener(v -> {
-
             SubtitleDisplayPreferences.write(
                     getApplicationContext(),
                     mode
@@ -180,9 +221,6 @@ public final class MainActivity extends Activity {
         root.addView(button);
     }
 
-    /**
-     * 更新界面显示的当前模式。
-     */
     private void refreshDisplayModeStatus() {
 
         if (displayModeStatus == null) {
@@ -207,7 +245,6 @@ public final class MainActivity extends Activity {
         }
 
         switch (mode) {
-
             case ENGLISH_ONLY:
                 return "仅英文";
 
@@ -225,14 +262,349 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void setModelOperationState(boolean busy) {
+
+        modelOperationInProgress = busy;
+
+        englishDownloadButton.setEnabled(!busy);
+        translationDownloadButton.setEnabled(!busy);
+        importModelButton.setEnabled(!busy);
+        startButton.setEnabled(!busy);
+
+        /*
+         * The stop button deliberately remains enabled.
+         */
+    }
+
+    private void refreshModelStatuses() {
+
+        MODEL_EXECUTOR.execute(() -> {
+
+            boolean englishValid =
+                    SherpaOnnxModelManager.hasValidModel(
+                            getApplicationContext()
+                    );
+
+            boolean translationValid =
+                    VoxNexusModelManager.hasValidModel(
+                            getApplicationContext()
+                    );
+
+            runOnUiThread(() -> {
+
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+
+                englishModelStatus.setText(
+                        englishValid
+                                ? "英文模型：已安装，完整性检查通过"
+                                : "英文模型：未安装或文件校验失败"
+                );
+
+                translationModelStatus.setText(
+                        translationValid
+                                ? "中文模型：已安装，GGUF 文件头检查通过"
+                                : "中文模型：尚未安装（可选）"
+                );
+            });
+        });
+    }
+
+    /**
+     * Downloads the four Sherpa-ONNX English model files.
+     */
+    private void downloadEnglishModel() {
+
+        if (modelOperationInProgress) {
+            return;
+        }
+
+        setModelOperationState(true);
+
+        englishModelStatus.setText(
+                "英文模型：正在准备下载"
+        );
+
+        status.setText("状态：正在下载英文识别模型");
+
+        MODEL_EXECUTOR.execute(() -> {
+
+            File resultFile = null;
+            Exception resultError = null;
+
+            try {
+                resultFile =
+                        SherpaOnnxModelManager.download(
+                                getApplicationContext(),
+                                (fileName,
+                                 completedFiles,
+                                 totalFiles,
+                                 downloadedBytes,
+                                 totalBytes) -> {
+
+                                    String message;
+
+                                    if (downloadedBytes > 0
+                                            && totalBytes > 0) {
+
+                                        int percent = (int) (
+                                                downloadedBytes
+                                                        * 100L
+                                                        / totalBytes
+                                        );
+
+                                        message =
+                                                "英文模型："
+                                                        + (completedFiles + 1)
+                                                        + "/"
+                                                        + totalFiles
+                                                        + "，"
+                                                        + fileName
+                                                        + "，"
+                                                        + percent
+                                                        + "%";
+
+                                    } else if (downloadedBytes > 0) {
+
+                                        message =
+                                                "英文模型："
+                                                        + completedFiles
+                                                        + "/"
+                                                        + totalFiles
+                                                        + "，正在完成 "
+                                                        + fileName;
+
+                                    } else {
+
+                                        message =
+                                                "英文模型：正在下载 "
+                                                        + fileName;
+                                    }
+
+                                    runOnUiThread(() -> {
+                                        if (!isFinishing()
+                                                && !isDestroyed()) {
+                                            englishModelStatus.setText(
+                                                    message
+                                            );
+                                        }
+                                    });
+                                }
+                        );
+
+            } catch (Exception error) {
+                resultError = error;
+            }
+
+            final File installedFile = resultFile;
+            final Exception downloadError = resultError;
+
+            runOnUiThread(() -> {
+
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+
+                setModelOperationState(false);
+
+                if (downloadError != null) {
+
+                    englishModelStatus.setText(
+                            "英文模型下载失败："
+                                    + getErrorMessage(downloadError)
+                    );
+
+                    status.setText("状态：英文模型下载失败");
+                    return;
+                }
+
+                if (installedFile == null) {
+
+                    englishModelStatus.setText(
+                            "英文模型下载失败：没有返回安装目录"
+                    );
+
+                    return;
+                }
+
+                englishModelStatus.setText(
+                        "英文模型：下载、校验和安装成功"
+                );
+
+                status.setText(
+                        "状态：英文识别模型已准备"
+                );
+            });
+        });
+    }
+
+    /**
+     * Downloads the VoxNexus GGUF translation model.
+     */
+    private void downloadTranslationModel() {
+
+        if (modelOperationInProgress) {
+            return;
+        }
+
+        setModelOperationState(true);
+
+        translationModelStatus.setText(
+                "中文模型：正在连接下载服务器"
+        );
+
+        status.setText("状态：正在下载中文翻译模型");
+
+        MODEL_EXECUTOR.execute(() -> {
+
+            File resultFile = null;
+            Exception resultError = null;
+
+            try {
+                resultFile =
+                        VoxNexusModelManager.downloadModel(
+                                getApplicationContext(),
+                                new VoxNexusModelManager.DownloadListener() {
+
+                                    @Override
+                                    public void onStatus(String message) {
+
+                                        runOnUiThread(() -> {
+                                            if (!isFinishing()
+                                                    && !isDestroyed()) {
+                                                translationModelStatus.setText(
+                                                        "中文模型：" + message
+                                                );
+                                            }
+                                        });
+                                    }
+
+                                    @Override
+                                    public void onProgress(
+                                            long downloadedBytes,
+                                            long totalBytes) {
+
+                                        String message;
+
+                                        if (totalBytes > 0) {
+
+                                            int percent = (int) (
+                                                    downloadedBytes
+                                                            * 100L
+                                                            / totalBytes
+                                            );
+
+                                            message =
+                                                    "中文模型：下载中 "
+                                                            + percent
+                                                            + "%";
+
+                                        } else {
+
+                                            message =
+                                                    "中文模型：已下载 "
+                                                            + formatBytes(
+                                                                    downloadedBytes
+                                                            );
+                                        }
+
+                                        runOnUiThread(() -> {
+                                            if (!isFinishing()
+                                                    && !isDestroyed()) {
+                                                translationModelStatus.setText(
+                                                        message
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
+                        );
+
+            } catch (Exception error) {
+                resultError = error;
+            }
+
+            final File installedFile = resultFile;
+            final Exception downloadError = resultError;
+
+            runOnUiThread(() -> {
+
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+
+                setModelOperationState(false);
+
+                if (downloadError != null) {
+
+                    translationModelStatus.setText(
+                            "中文模型下载失败："
+                                    + getErrorMessage(downloadError)
+                    );
+
+                    status.setText("状态：中文模型下载失败");
+                    return;
+                }
+
+                if (installedFile == null) {
+
+                    translationModelStatus.setText(
+                            "中文模型下载失败：没有返回模型文件"
+                    );
+
+                    return;
+                }
+
+                translationModelStatus.setText(
+                        "中文模型：下载、校验和安装成功"
+                );
+
+                status.setText(
+                        "状态：中文翻译模型已准备"
+                );
+            });
+        });
+    }
+
+    private String formatBytes(long bytes) {
+
+        if (bytes < 1024L) {
+            return bytes + " B";
+        }
+
+        if (bytes < 1024L * 1024L) {
+            return String.format(
+                    java.util.Locale.US,
+                    "%.1f KB",
+                    bytes / 1024.0
+            );
+        }
+
+        return String.format(
+                java.util.Locale.US,
+                "%.1f MB",
+                bytes / (1024.0 * 1024.0)
+        );
+    }
+
+    private String getErrorMessage(Exception error) {
+
+        String message = error.getMessage();
+
+        if (message == null || message.trim().isEmpty()) {
+            return error.getClass().getSimpleName();
+        }
+
+        return message;
+    }
+
     /**
      * Opens Android's system document picker.
-     *
-     * No broad storage permission is required.
      */
     private void openTranslationModelPicker() {
 
-        if (modelImportInProgress) {
+        if (modelOperationInProgress) {
             return;
         }
 
@@ -244,12 +616,6 @@ public final class MainActivity extends Activity {
                 Intent.CATEGORY_OPENABLE
         );
 
-        /*
-         * Some document providers do not register GGUF
-         * as a dedicated MIME type.
-         *
-         * The selected file is validated after import.
-         */
         intent.setType("*/*");
 
         try {
@@ -259,8 +625,9 @@ public final class MainActivity extends Activity {
             );
 
         } catch (Exception error) {
-            modelStatus.setText(
-                    "翻译模型：无法打开系统文件选择器"
+
+            translationModelStatus.setText(
+                    "中文模型：无法打开系统文件选择器"
             );
         }
     }
@@ -284,31 +651,27 @@ public final class MainActivity extends Activity {
         if (resultCode != RESULT_OK
                 || data == null
                 || data.getData() == null) {
-            modelStatus.setText(
-                    "翻译模型：未选择文件"
+
+            translationModelStatus.setText(
+                    "中文模型：未选择文件"
             );
+
             return;
         }
 
         importTranslationModel(data.getData());
     }
 
-    /**
-     * Imports the selected model on a worker thread.
-     */
     private void importTranslationModel(Uri sourceUri) {
 
-        if (modelImportInProgress) {
+        if (modelOperationInProgress) {
             return;
         }
 
-        modelImportInProgress = true;
+        setModelOperationState(true);
 
-        importModelButton.setEnabled(false);
-        startButton.setEnabled(false);
-
-        modelStatus.setText(
-                "翻译模型：正在导入，请勿关闭应用"
+        translationModelStatus.setText(
+                "中文模型：正在导入"
         );
 
         MODEL_EXECUTOR.execute(() -> {
@@ -336,55 +699,67 @@ public final class MainActivity extends Activity {
                     return;
                 }
 
-                modelImportInProgress = false;
-
-                importModelButton.setEnabled(true);
-                startButton.setEnabled(true);
+                setModelOperationState(false);
 
                 if (resultError != null) {
 
-                    String message =
-                            resultError.getMessage();
-
-                    if (message == null
-                            || message.trim().isEmpty()) {
-                        message = resultError.getClass()
-                                .getSimpleName();
-                    }
-
-                    modelStatus.setText(
-                            "翻译模型导入失败：" + message
+                    translationModelStatus.setText(
+                            "中文模型导入失败："
+                                    + getErrorMessage(resultError)
                     );
 
+                    status.setText("状态：中文模型导入失败");
                     return;
                 }
 
                 if (resultFile == null) {
-                    modelStatus.setText(
-                            "翻译模型导入失败：没有返回模型文件"
+
+                    translationModelStatus.setText(
+                            "中文模型导入失败：没有返回模型文件"
                     );
+
                     return;
                 }
 
-                modelStatus.setText(
-                        "翻译模型：已导入，GGUF 文件头检查通过"
+                translationModelStatus.setText(
+                        "中文模型：导入成功，GGUF 文件头检查通过"
                 );
 
-                status.setText(
-                        "状态：翻译模型已准备"
-                );
+                status.setText("状态：中文模型已准备");
             });
         });
     }
 
     /**
-     * Checks the installed model without blocking the UI.
+     * Before requesting permissions or starting the service,
+     * validate the required English model on the worker thread.
+     *
+     * The Chinese translation model is optional.
      */
-    private void refreshTranslationModelStatus() {
+    private void requestAndStart() {
+
+        if (modelOperationInProgress || startCheckInProgress) {
+            status.setText(
+                    "状态：请等待当前模型操作或检查完成"
+            );
+            return;
+        }
+
+        startCheckInProgress = true;
+        startButton.setEnabled(false);
+
+        status.setText(
+                "状态：正在检查英文识别模型"
+        );
 
         MODEL_EXECUTOR.execute(() -> {
 
-            boolean valid =
+            boolean englishValid =
+                    SherpaOnnxModelManager.hasValidModel(
+                            getApplicationContext()
+                    );
+
+            boolean translationValid =
                     VoxNexusModelManager.hasValidModel(
                             getApplicationContext()
                     );
@@ -395,27 +770,38 @@ public final class MainActivity extends Activity {
                     return;
                 }
 
-                if (valid) {
-                    modelStatus.setText(
-                            "翻译模型：已存在，GGUF 文件头检查通过"
+                startCheckInProgress = false;
+                startButton.setEnabled(
+                        !modelOperationInProgress
+                );
+
+                englishModelStatus.setText(
+                        englishValid
+                                ? "英文模型：完整性检查通过"
+                                : "英文模型：缺失或校验失败"
+                );
+
+                translationModelStatus.setText(
+                        translationValid
+                                ? "中文模型：已安装"
+                                : "中文模型：未安装（可选）"
+                );
+
+                if (!englishValid) {
+
+                    status.setText(
+                            "状态：缺少有效的英文识别模型，请先下载或导入"
                     );
-                } else {
-                    modelStatus.setText(
-                            "翻译模型：尚未导入或文件无效"
-                    );
+
+                    return;
                 }
+
+                requestPermissionsAndStart();
             });
         });
     }
 
-    private void requestAndStart() {
-
-        if (modelImportInProgress) {
-            status.setText(
-                    "状态：请等待翻译模型导入完成"
-            );
-            return;
-        }
+    private void requestPermissionsAndStart() {
 
         if (Build.VERSION.SDK_INT >= 23
                 && checkSelfPermission(
@@ -473,6 +859,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onResume() {
+
         super.onResume();
 
         refreshDisplayModeStatus();
@@ -489,6 +876,7 @@ public final class MainActivity extends Activity {
             requestAndStart();
 
         } else {
+
             status.setText(
                     "状态：未获得悬浮窗权限，字幕无法覆盖其他应用"
             );
@@ -536,6 +924,7 @@ public final class MainActivity extends Activity {
                 requestOverlayPermissionAndStart();
 
             } else {
+
                 status.setText(
                         "状态：未获得录音权限"
                 );
