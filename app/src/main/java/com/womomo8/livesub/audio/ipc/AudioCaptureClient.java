@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.audio.ipc;
 
 import android.content.ComponentName;
@@ -58,6 +57,14 @@ public final class AudioCaptureClient {
     private boolean stopRequested;
     private boolean stopRequestSent;
     private boolean stopNotified;
+
+    /*
+     * 新增：缓存启动 Binder 请求期间收到的远程错误。
+     *
+     * 这些字段必须由 lock 保护。
+     */
+    private String pendingRemoteErrorStage;
+    private Throwable pendingRemoteError;
 
     private boolean bound;
     private boolean started;
@@ -239,10 +246,40 @@ public final class AudioCaptureClient {
                 String stage,
                 String message) {
 
+            boolean deferUntilStartReturns;
+
             synchronized (lock) {
                 if (!matchesActiveSessionLocked(sessionId, generation)) {
                     return;
                 }
+
+                /*
+                 * startCapture() 尚未返回时，不立即把错误交给
+                 * 上层启动流程，也不提前清理资源。
+                 *
+                 * 先缓存错误，由 start() 在 Binder 返回后统一处理。
+                 */
+                deferUntilStartReturns = startRequestInFlight;
+
+                if (deferUntilStartReturns) {
+                    if (pendingRemoteError == null) {
+                        pendingRemoteErrorStage =
+                                stage == null ? "remote-capture" : stage;
+
+                        pendingRemoteError = new IllegalStateException(
+                                message == null
+                                        ? "Unknown capture error"
+                                        : message
+                        );
+                    }
+                }
+            }
+
+            if (deferUntilStartReturns) {
+                Log.w(TAG,
+                        "Deferred remote capture error during startup: "
+                                + stage + ": " + message);
+                return;
             }
 
             reportError(
@@ -406,15 +443,9 @@ public final class AudioCaptureClient {
                     || remoteService == null
                     || pcmBuffer == null) {
 
-                boolean shouldNotify = stopRequested || remoteStopped;
-
-                // 锁外执行资源清理和监听器回调。
                 service = null;
                 buffer = null;
 
-                if (shouldNotify) {
-                    // 具体通知由下面的统一清理函数完成。
-                }
             } else {
                 service = remoteService;
                 buffer = pcmBuffer;
@@ -460,12 +491,36 @@ public final class AudioCaptureClient {
         boolean shouldNotify;
         boolean shouldFailStart;
 
+        String deferredErrorStage;
+        Throwable deferredError;
+
         synchronized (lock) {
 
             startRequestInFlight = false;
 
             if (startError == null && accepted) {
                 remoteStartAccepted = true;
+            }
+
+            /*
+             * 取出并清除启动期间缓存的异步错误。
+             * 这一步与 onError() 使用同一把锁，避免丢失回调。
+             */
+            deferredErrorStage = pendingRemoteErrorStage;
+            deferredError = pendingRemoteError;
+
+            pendingRemoteErrorStage = null;
+            pendingRemoteError = null;
+
+            /*
+             * 如果远程服务在 Binder 返回前报告了真实采集错误，
+             * 将本地会话标记为需要停止。
+             *
+             * 这不是用户主动停止，而是启动期间发生了远程故障。
+             */
+            if (deferredError != null) {
+                stopRequested = true;
+                started = false;
             }
 
             shouldNotify = stopRequested || remoteStopped;
@@ -492,6 +547,29 @@ public final class AudioCaptureClient {
          */
         if (shouldSendStop) {
             sendRemoteStop();
+        }
+
+        /*
+         * 优先处理启动期间收到的远程异步错误。
+         *
+         * 如果远程服务已经接受启动请求，但尚未发送 onStopped，
+         * sendRemoteStop() 已负责请求远程停止。
+         *
+         * 此处不能提前关闭共享内存；正常情况下等待 onStopped
+         * 回调后由 completeTermination() 统一清理。
+         */
+        if (deferredError != null) {
+
+            reportError(deferredErrorStage, deferredError);
+
+            if (!accepted || startError != null || shouldNotify) {
+                completeTermination(shouldNotify);
+            }
+
+            throw new IllegalStateException(
+                    "Remote capture failed during startup",
+                    deferredError
+            );
         }
 
         if (startError != null || !accepted) {
@@ -577,7 +655,6 @@ public final class AudioCaptureClient {
         }
     }
 
-
     /**
      * 发送远程停止请求。
      *
@@ -631,7 +708,6 @@ public final class AudioCaptureClient {
             completeTermination(true);
         }
     }
-
 
     /**
      * 处理服务断开、绑定死亡等意外终止。
@@ -701,6 +777,9 @@ public final class AudioCaptureClient {
 
             remoteStartAccepted = false;
             stopRequestSent = false;
+
+            pendingRemoteErrorStage = null;
+            pendingRemoteError = null;
         }
 
         connectedLatch.countDown();
