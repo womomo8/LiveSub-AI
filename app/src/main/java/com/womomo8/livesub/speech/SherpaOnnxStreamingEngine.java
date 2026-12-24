@@ -622,10 +622,12 @@ private void failSession(
         releaseStream();
     }
 
+
     if (shouldReport) {
-        reportError(sessionId, generation, error);
+        reportFatalError(sessionId, generation, error);
     }
 }
+
     
 private void handleStart(StartCommand command) {
     releaseStream();
@@ -996,6 +998,7 @@ private void handleDiscontinuity(
         }
     }
 
+
     private void reportError(
             String sessionId,
             long generation,
@@ -1017,6 +1020,29 @@ private void handleDiscontinuity(
             // Error callback failure must not terminate the worker.
         }
     }
+
+    private void reportFatalError(
+            String sessionId,
+            long generation,
+            Throwable error) {
+
+        Listener current = listener;
+
+        if (current == null) {
+            return;
+        }
+
+        try {
+            current.onFatalError(
+                    sessionId,
+                    generation,
+                    error);
+
+        } catch (Throwable ignored) {
+            // Fatal error callback failure must not terminate the worker.
+        }
+    }
+
 
 private void reportCommandError(
         Command command,
