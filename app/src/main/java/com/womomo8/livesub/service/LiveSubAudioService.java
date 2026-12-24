@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.service;
 
 import android.app.Notification;
@@ -27,9 +26,18 @@ import com.womomo8.livesub.speech.SpeechTimelineResult;
 import com.womomo8.livesub.subtitle.SubtitleRecord;
 import com.womomo8.livesub.subtitle.SubtitleRecordManager;
 import com.womomo8.livesub.subtitle.display.SubtitleDisplayController;
+import com.womomo8.livesub.translation.TranslationCoordinator;
+import com.womomo8.livesub.translation.VoxNexusModelManager;
+import com.womomo8.livesub.translation.VoxNexusTranslationEngine;
 
 import java.io.File;
+import java.util.ArrayDeque;
+import java.util.Iterator;
 import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class LiveSubAudioService extends Service {
@@ -52,6 +60,15 @@ public final class LiveSubAudioService extends Service {
     private final SessionManager sessions = new SessionManager();
     private SubtitleRecordManager subtitleRecords;
     private volatile SubtitleDisplayController subtitleDisplay;
+
+    private static final int MAX_PENDING_TRANSLATION_RECORDS = 3;
+    private final Object translationLock = new Object();
+    private final Object translationShutdownLock = new Object();
+    private final ArrayDeque<SubtitleRecord> pendingTranslationRecords = new ArrayDeque<>();
+    private volatile TranslationCoordinator translationCoordinator;
+    private volatile Thread translationInitializationThread;
+    private ThreadPoolExecutor translationSubmissionExecutor;
+    private boolean translationSessionEnded = true;
 
     private final Handler main =
             new Handler(Looper.getMainLooper());
@@ -164,6 +181,14 @@ public final class LiveSubAudioService extends Service {
         frames.clear();
         preprocessor.reset();
         resetAudioTimelineTracking();
+
+        synchronized (translationLock) {
+            pendingTranslationRecords.clear();
+            translationCoordinator = null;
+            translationSubmissionExecutor = null;
+            translationSessionEnded = false;
+            translationInitializationThread = null;
+        }
 
         receivedFrames = 0L;
         submittedBlocks = 0L;
@@ -327,6 +352,14 @@ public void onResult(SpeechResult result) {
         }
     }
 
+    try {
+        submitTranslationIfEligible(record);
+    } catch (Throwable translationError) {
+        Log.e(TAG,
+                "Unable to queue Chinese translation; English subtitle is preserved",
+                translationError);
+    }
+
     Log.i(TAG,
             (result.isFinal
                     ? "SUBTITLE_FINAL: "
@@ -343,7 +376,7 @@ public void onResult(SpeechResult result) {
                     + (timelineResult == null
                             ? "UNAVAILABLE"
                             : timelineResult.timeQuality)
-                    + " text=" + record.englishText);
+                              + " text=" + record.englishText);
 }
 
             @Override
@@ -494,6 +527,8 @@ public void onResult(SpeechResult result) {
                     "英文识别运行中；等待系统播放声音"
             );
 
+            startTranslationInitialization(session);
+
             Log.i(TAG,
                     "ASR pipeline started: 48kHz stereo to 16kHz mono"
                             + " timeline="
@@ -539,7 +574,193 @@ public void onResult(SpeechResult result) {
         }
     }
 
-    private void drainFrames() {
+
+    private void startTranslationInitialization(AudioSession session) {
+        if (session == null || stopRequested) return;
+        synchronized (translationLock) {
+            if (translationSessionEnded
+                    || translationInitializationThread != null
+                    || translationCoordinator != null) return;
+            Thread worker = new Thread(
+                    () -> initializeTranslation(session),
+                    "LiveSub-Translation-Init");
+            translationInitializationThread = worker;
+            worker.start();
+        }
+    }
+
+    private void initializeTranslation(AudioSession session) {
+        VoxNexusTranslationEngine engine = null;
+        TranslationCoordinator coordinator = null;
+        ThreadPoolExecutor submitter = null;
+        boolean ownershipTransferred = false;
+        try {
+            if (session == null || stopRequested
+                    || !sessions.isCurrent(session.sessionId, session.generation)) return;
+            if (!VoxNexusModelManager.hasValidModel(getApplicationContext())) {
+                Log.w(TAG, "VoxNexus GGUF model is missing or invalid. "
+                        + "Chinese translation is disabled for this session; "
+                        + "English subtitles continue normally.");
+                return;
+            }
+            File modelFile = VoxNexusModelManager.getModelFile(getApplicationContext());
+            engine = new VoxNexusTranslationEngine(modelFile.getAbsolutePath());
+            coordinator = new TranslationCoordinator(
+                    subtitleRecords,
+                    engine,
+                    new TranslationCoordinator.Listener() {
+                        @Override
+                        public void onRecordUpdated(SubtitleRecord record) {
+                            if (record != null) {
+                                main.post(() -> updateSubtitleDisplay(record));
+                            }
+                        }
+
+                        @Override
+                        public void onTranslationError(String taskId, String message) {
+                            Log.w(TAG, "Chinese translation failed: taskId="
+                                    + taskId + " reason=" + message);
+                        }
+                    });
+            coordinator.setActiveSession(session.sessionId, session.generation);
+            submitter = new ThreadPoolExecutor(
+                    1, 1, 0L, TimeUnit.MILLISECONDS,
+                    new ArrayBlockingQueue<Runnable>(2),
+                    runnable -> {
+                        Thread thread = new Thread(runnable, "LiveSub-Translation-Submit");
+                        thread.setDaemon(true);
+                        return thread;
+                    },
+                    new ThreadPoolExecutor.AbortPolicy());
+            boolean published = false;
+            synchronized (translationLock) {
+                if (!translationSessionEnded && !stopRequested
+                        && sessions.isCurrent(session.sessionId, session.generation)) {
+                    translationCoordinator = coordinator;
+                    translationSubmissionExecutor = submitter;
+                    while (!pendingTranslationRecords.isEmpty()) {
+                        enqueueTranslationLocked(pendingTranslationRecords.removeFirst());
+                    }
+                    ownershipTransferred = true;
+                    published = true;
+                }
+            }
+            if (!published) {
+                submitter.shutdownNow();
+                coordinator.close();
+                coordinator = null;
+                engine = null;
+                return;
+            }
+            engine = null;
+            Log.i(TAG, "VoxNexus translation initialized: session="
+                    + session.sessionId + " generation=" + session.generation);
+        } catch (Throwable error) {
+            Log.e(TAG, "Local Chinese translation initialization failed; "
+                    + "English subtitles remain available", error);
+        } finally {
+            if (!ownershipTransferred) {
+                if (submitter != null) submitter.shutdownNow();
+                if (coordinator != null) {
+                    try {
+                        coordinator.close();
+                    } catch (Throwable closeError) {
+                        Log.e(TAG, "Unable to close unpublished translation coordinator", closeError);
+                    }
+                } else if (engine != null) {
+                    try {
+                        engine.close();
+                    } catch (Throwable closeError) {
+                        Log.e(TAG, "Unable to close translation engine after initialization failure", closeError);
+                    }
+                }
+            }
+            translationInitializationThread = null;
+        }
+    }
+
+    private void submitTranslationIfEligible(SubtitleRecord record) {
+        if (record == null || record.englishText == null
+                || record.englishText.trim().isEmpty()
+                || (record.englishStatus != SubtitleRecord.EnglishStatus.STABLE
+                && record.englishStatus != SubtitleRecord.EnglishStatus.FINAL)) return;
+        synchronized (translationLock) {
+            if (translationSessionEnded) return;
+            if (translationCoordinator == null || translationSubmissionExecutor == null) {
+                Iterator<SubtitleRecord> iterator = pendingTranslationRecords.iterator();
+                while (iterator.hasNext()) {
+                    SubtitleRecord pending = iterator.next();
+                    if (pending.subtitleId.equals(record.subtitleId)) iterator.remove();
+                }
+                pendingTranslationRecords.addLast(record);
+                while (pendingTranslationRecords.size() > MAX_PENDING_TRANSLATION_RECORDS) {
+                    SubtitleRecord dropped = pendingTranslationRecords.removeFirst();
+                    Log.w(TAG, "Translation startup backlog full; skipping Chinese translation only: "
+                            + dropped.subtitleId);
+                }
+                return;
+            }
+            enqueueTranslationLocked(record);
+        }
+    }
+
+    private void enqueueTranslationLocked(SubtitleRecord record) {
+        ThreadPoolExecutor executor = translationSubmissionExecutor;
+        TranslationCoordinator coordinator = translationCoordinator;
+        if (record == null || executor == null || coordinator == null || translationSessionEnded) return;
+        try {
+            executor.execute(() -> {
+                if (translationCoordinator != coordinator) return;
+                boolean accepted = coordinator.submit(record);
+                if (!accepted) {
+                    Log.d(TAG, "Translation request not accepted: subtitleId="
+                            + record.subtitleId + " version=" + record.subtitleVersion);
+                }
+            });
+        } catch (RejectedExecutionException error) {
+            Log.w(TAG, "Translation submission queue full; English subtitle is preserved: "
+                    + record.subtitleId, error);
+        }
+    }
+
+    private void shutdownTranslationAndWait() {
+        synchronized (translationShutdownLock) {
+            Thread initializer = translationInitializationThread;
+            joinUntilFinished(initializer);
+            ThreadPoolExecutor submitter;
+            synchronized (translationLock) {
+                translationSessionEnded = true;
+                pendingTranslationRecords.clear();
+                submitter = translationSubmissionExecutor;
+                translationSubmissionExecutor = null;
+            }
+            if (submitter != null) {
+                submitter.shutdown();
+                boolean interrupted = false;
+                while (!submitter.isTerminated()) {
+                    try {
+                        submitter.awaitTermination(1L, TimeUnit.SECONDS);
+                    } catch (InterruptedException error) {
+                        interrupted = true;
+                    }
+                }
+                if (interrupted) Thread.currentThread().interrupt();
+            }
+            TranslationCoordinator coordinator = translationCoordinator;
+            if (coordinator != null) {
+                try {
+                    coordinator.close();
+                } catch (Throwable error) {
+                    Log.e(TAG, "Unable to close translation coordinator", error);
+                } finally {
+                    synchronized (translationLock) {
+                        if (translationCoordinator == coordinator) translationCoordinator = null;
+                    }
+                }
+            }
+        }
+    }
+        private void drainFrames() {
         long lastLog = System.currentTimeMillis();
 
         while (!inputStopped || frames.size() > 0) {
@@ -913,195 +1134,3 @@ public void onResult(SpeechResult result) {
             Log.e(TAG, "Unable to display accepted English subtitle", error);
         }
     }
-
-    private void updateSubtitleDisplay(SubtitleRecord record) {
-        SubtitleDisplayController display = subtitleDisplay;
-
-        if (display == null || record == null) return;
-
-        try {
-            display.updateCurrentRecord(record);
-        } catch (Throwable error) {
-            Log.e(TAG, "Unable to update displayed subtitle", error);
-        }
-    }
-
-    private void clearSubtitleDisplaySession(AudioSession session) {
-        SubtitleDisplayController display = subtitleDisplay;
-
-        if (display == null || session == null) return;
-
-        try {
-            display.clearActiveSession(session.sessionId, session.generation);
-        } catch (Throwable error) {
-            Log.e(TAG, "Unable to clear subtitle display session", error);
-        }
-    }
-
-    private void closeSubtitleDisplay() {
-        SubtitleDisplayController display = subtitleDisplay;
-        subtitleDisplay = null;
-
-        if (display == null) return;
-
-        try {
-            display.close();
-        } catch (Throwable error) {
-            Log.e(TAG, "Unable to close subtitle display", error);
-        }
-    }
-
-    private void finishWithoutInput() {
-        clearActiveSubtitleSession();
-
-        sessions.end();
-        activeSession = null;
-
-        pipelineStarted.set(false);
-
-        main.post(() -> {
-            stopForeground(true);
-            stopSelf();
-        });
-    }
-
-    private void finishSessionAndStopService() {
-        clearActiveSubtitleSession();
-
-        sessions.end();
-        activeSession = null;
-
-        captureClient = null;
-        drainThread = null;
-
-        pipelineStarted.set(false);
-
-        main.post(() -> {
-            stopForeground(true);
-            stopSelf();
-        });
-    }
-
-    private void createChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel =
-                    new NotificationChannel(
-                            CHANNEL_ID,
-                            "LiveSub AI 音频服务",
-                            NotificationManager.IMPORTANCE_LOW
-                    );
-
-            NotificationManager manager =
-                    getSystemService(NotificationManager.class);
-
-            if (manager != null) {
-                manager.createNotificationChannel(channel);
-            }
-        }
-    }
-
-    private Notification notification(String message) {
-        if (Build.VERSION.SDK_INT >= 26) {
-            return new Notification.Builder(this, CHANNEL_ID)
-                    .setContentTitle("LiveSub AI")
-                    .setContentText(message)
-                    .setSmallIcon(
-                            android.R.drawable.ic_btn_speak_now
-                    )
-                    .setOngoing(true)
-                    .build();
-        }
-
-        return new Notification.Builder(this)
-                .setContentTitle("LiveSub AI")
-                .setContentText(message)
-                .setSmallIcon(
-                        android.R.drawable.ic_btn_speak_now
-                )
-                .setOngoing(true)
-                .build();
-    }
-
-    private void updateNotification(String message) {
-        NotificationManager manager =
-                (NotificationManager) getSystemService(
-                        NOTIFICATION_SERVICE
-                );
-
-        if (manager != null) {
-            manager.notify(
-                    NOTIFICATION_ID,
-                    notification(message)
-            );
-        }
-    }
-
-    /**
-     * 等待指定线程真正结束。
-     * 收到中断时仍继续等待，结束后恢复中断标记。
-     */
-    private static void joinUntilFinished(Thread thread) {
-        if (thread == null || thread == Thread.currentThread()) {
-            return;
-        }
-
-        boolean interrupted = false;
-
-        while (thread.isAlive()) {
-            try {
-                thread.join();
-            } catch (InterruptedException error) {
-                interrupted = true;
-            }
-        }
-
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
-    @Override
-    public void onDestroy() {
-        // 主线程只请求停止，不在主线程等待工作线程。
-        requestStop(false);
-
-        // 初始化线程可能还会创建排空线程。
-        // 因此先保存初始化线程，再由后台协调线程等待。
-        Thread initializer = initializationThread;
-
-        Thread shutdownCoordinator = new Thread(() -> {
-            // 第一步：等待初始化流程完全结束。
-            joinUntilFinished(initializer);
-
-            // 第二步：初始化结束后再读取排空线程。
-            Thread consumer = drainThread;
-            joinUntilFinished(consumer);
-
-            // 第三步：确保引擎关闭。
-            closeEngine();
-
-            // 第四步：关闭显示资源。
-            closeSubtitleDisplay();
-
-            // 第五步：所有可能写入字幕记录的工作流程结束后，
-            // 才关闭数据库。
-            SubtitleRecordManager manager = subtitleRecords;
-
-            if (manager != null) {
-                manager.close();
-                subtitleRecords = null;
-            }
-
-            Log.i(TAG, "Service shutdown completed");
-        }, "LiveSub-Shutdown");
-
-        shutdownCoordinator.start();
-
-        super.onDestroy();
-    }
-
-    @Override
-    public IBinder onBind(Intent intent) {
-        return null;
-    }
-}
