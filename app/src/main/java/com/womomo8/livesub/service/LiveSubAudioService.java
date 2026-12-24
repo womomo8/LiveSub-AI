@@ -1134,3 +1134,200 @@ public void onResult(SpeechResult result) {
             Log.e(TAG, "Unable to display accepted English subtitle", error);
         }
     }
+        private void updateSubtitleDisplay(SubtitleRecord record) {
+        SubtitleDisplayController display = subtitleDisplay;
+
+        if (display == null || record == null) return;
+
+        try {
+            display.updateCurrentRecord(record);
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to update displayed subtitle", error);
+        }
+    }
+
+    private void clearSubtitleDisplaySession(AudioSession session) {
+        SubtitleDisplayController display = subtitleDisplay;
+
+        if (display == null || session == null) return;
+
+        try {
+            display.clearActiveSession(session.sessionId, session.generation);
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to clear subtitle display session", error);
+        }
+    }
+
+    private void closeSubtitleDisplay() {
+        SubtitleDisplayController display = subtitleDisplay;
+        subtitleDisplay = null;
+
+        if (display == null) return;
+
+        try {
+            display.close();
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to close subtitle display", error);
+        }
+    }
+
+    private void finishWithoutInput() {
+        shutdownTranslationAndWait();
+        clearActiveSubtitleSession();
+
+        sessions.end();
+        activeSession = null;
+
+        pipelineStarted.set(false);
+
+        main.post(() -> {
+            stopForeground(true);
+            stopSelf();
+        });
+    }
+
+    private void finishSessionAndStopService() {
+        shutdownTranslationAndWait();
+        clearActiveSubtitleSession();
+
+        sessions.end();
+        activeSession = null;
+
+        captureClient = null;
+        drainThread = null;
+
+        pipelineStarted.set(false);
+
+        main.post(() -> {
+            stopForeground(true);
+            stopSelf();
+        });
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            NotificationChannel channel =
+                    new NotificationChannel(
+                            CHANNEL_ID,
+                            "LiveSub AI 音频服务",
+                            NotificationManager.IMPORTANCE_LOW
+                    );
+
+            NotificationManager manager =
+                    getSystemService(NotificationManager.class);
+
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private Notification notification(String message) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            return new Notification.Builder(this, CHANNEL_ID)
+                    .setContentTitle("LiveSub AI")
+                    .setContentText(message)
+                    .setSmallIcon(
+                            android.R.drawable.ic_btn_speak_now
+                    )
+                    .setOngoing(true)
+                    .build();
+        }
+
+        return new Notification.Builder(this)
+                .setContentTitle("LiveSub AI")
+                .setContentText(message)
+                .setSmallIcon(
+                        android.R.drawable.ic_btn_speak_now
+                )
+                .setOngoing(true)
+                .build();
+    }
+
+    private void updateNotification(String message) {
+        NotificationManager manager =
+                (NotificationManager) getSystemService(
+                        NOTIFICATION_SERVICE
+                );
+
+        if (manager != null) {
+            manager.notify(
+                    NOTIFICATION_ID,
+                    notification(message)
+            );
+        }
+    }
+
+    /**
+     * 等待指定线程真正结束。
+     * 收到中断时仍继续等待，结束后恢复中断标记。
+     */
+    private static void joinUntilFinished(Thread thread) {
+        if (thread == null || thread == Thread.currentThread()) {
+            return;
+        }
+
+        boolean interrupted = false;
+
+        while (thread.isAlive()) {
+            try {
+                thread.join();
+            } catch (InterruptedException error) {
+                interrupted = true;
+            }
+        }
+
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        // 主线程只请求停止，不在主线程等待工作线程。
+        requestStop(false);
+
+        // 初始化线程可能还会创建排空线程。
+        // 因此先保存初始化线程，再由后台协调线程等待。
+        Thread initializer = initializationThread;
+
+        Thread shutdownCoordinator = new Thread(() -> {
+            // 第一步：等待初始化流程完全结束。
+            joinUntilFinished(initializer);
+
+            // 第二步：初始化结束后再读取排空线程。
+            Thread consumer = drainThread;
+            joinUntilFinished(consumer);
+
+            // 第三步：先排空翻译提交队列和已接受的翻译任务。
+            // 翻译引擎关闭前，字幕数据库必须保持打开。
+            shutdownTranslationAndWait();
+
+            // 第四步：确保英文识别引擎关闭。
+            closeEngine();
+
+            // 第五步：关闭显示资源。
+            closeSubtitleDisplay();
+
+            // 第六步：所有可能写入字幕记录的工作流程结束后，
+            // 才关闭数据库。
+            SubtitleRecordManager manager = subtitleRecords;
+
+            if (manager != null) {
+                manager.close();
+                subtitleRecords = null;
+            }
+
+            Log.i(TAG, "Service shutdown completed");
+        }, "LiveSub-Shutdown");
+
+        shutdownCoordinator.start();
+
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}
