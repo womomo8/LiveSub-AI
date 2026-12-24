@@ -3,6 +3,7 @@ package com.womomo8.livesub.service;
 
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.media.AudioFormat;
 import android.os.IBinder;
 import android.os.RemoteException;
@@ -124,6 +125,29 @@ public final class SystemAudioCaptureService extends Service {
             return false;
         }
 
+        /*
+         * 在打开共享内存和创建 AudioPolicy 之前，
+         * 先检查系统音频采集所需权限。
+         *
+         * 这里直接使用本次 Binder 请求的 callback 和身份，
+         * 不依赖尚未建立的全局会话字段。
+         */
+        String missingPermissions = getMissingRequiredPermissions();
+
+        if (!missingPermissions.isEmpty()) {
+            reportStartupError(
+                    newCallback,
+                    sessionId,
+                    generation,
+                    "permission-preflight",
+                    "Missing required system-audio permissions: "
+                            + missingPermissions
+            );
+
+            closeSharedMemory(sharedMemory);
+            return false;
+        }
+
         synchronized (lock) {
 
             if (input != null || pcmBuffer != null) {
@@ -213,6 +237,28 @@ public final class SystemAudioCaptureService extends Service {
 
                 Log.e(TAG, "Unable to start system audio capture", error);
 
+                /*
+                 * 在清空 callback 和会话字段之前，
+                 * 把启动失败原因报告给核心进程。
+                 */
+                String stage = createdBuffer == null
+                        ? "shared-memory-open"
+                        : "audio-policy-start";
+
+                String message = error.getMessage();
+
+                if (message == null || message.trim().isEmpty()) {
+                    message = error.toString();
+                }
+
+                reportStartupError(
+                        newCallback,
+                        sessionId,
+                        generation,
+                        stage,
+                        message
+                );
+
                 stopping = true;
 
                 input = null;
@@ -239,6 +285,78 @@ public final class SystemAudioCaptureService extends Service {
 
                 return false;
             }
+        }
+    }
+
+    /**
+     * 检查系统音频采集所需权限。
+     */
+    private String getMissingRequiredPermissions() {
+
+        StringBuilder missing = new StringBuilder();
+
+        appendMissingPermission(
+                missing,
+                "android.permission.MODIFY_AUDIO_ROUTING"
+        );
+
+        appendMissingPermission(
+                missing,
+                "android.permission.CAPTURE_AUDIO_OUTPUT"
+        );
+
+        appendMissingPermission(
+                missing,
+                "android.permission.RECORD_AUDIO"
+        );
+
+        return missing.toString();
+    }
+
+    private void appendMissingPermission(
+            StringBuilder missing,
+            String permission) {
+
+        if (checkSelfPermission(permission)
+                == PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+
+        if (missing.length() > 0) {
+            missing.append(", ");
+        }
+
+        missing.append(permission);
+    }
+
+    /**
+     * 报告启动阶段错误。
+     *
+     * 必须使用本次请求的 callback 和身份，
+     * 不依赖可能尚未设置或已经清理的全局字段。
+     */
+    private void reportStartupError(
+            IAudioCaptureCallback target,
+            String sessionId,
+            long generation,
+            String stage,
+            String message) {
+
+        if (target == null) {
+            return;
+        }
+
+        try {
+            target.onError(
+                    sessionId,
+                    generation,
+                    stage,
+                    message
+            );
+        } catch (RemoteException callbackError) {
+            Log.w(TAG,
+                    "Unable to report capture startup error",
+                    callbackError);
         }
     }
 
