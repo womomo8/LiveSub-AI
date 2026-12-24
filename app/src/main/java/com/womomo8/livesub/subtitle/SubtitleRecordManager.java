@@ -7,10 +7,7 @@ import com.womomo8.livesub.speech.SpeechResult;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 管理 ASR 识别结果与字幕记录之间的关联。
@@ -26,13 +23,18 @@ import java.util.Map;
  *
  * 本类不负责 ASR、时间轴映射、翻译执行或字幕显示。
  *
+ * 数据库是历史字幕记录的唯一数据源。
+ * 本类只在内存中保留当前活动识别片段的处理状态。
+ *
  * 所有公开的数据操作均使用 synchronized 保证线程安全。
  */
 public final class SubtitleRecordManager {
 
     private final SubtitleRecordDatabase database;
 
-    // Prevent late asynchronous callbacks from reopening the database.
+    /**
+     * 防止关闭数据库后，迟到回调再次访问数据库。
+     */
     private boolean closed;
 
     /**
@@ -42,23 +44,20 @@ public final class SubtitleRecordManager {
     private long activeGeneration = -1L;
 
     /**
-     * 按字幕 ID 保存记录，保持插入顺序。
+     * 当前活动识别片段状态。
+     *
+     * Sherpa 引擎使用单一 worker 串行处理识别命令，
+     * 同一识别片段的 PARTIAL 和 FINAL 回调按顺序到达。
+     *
+     * 因此只需要保存当前片段，不需要长期保存历史片段 Map。
      */
-    private final Map<String, SubtitleRecord> records =
-            new LinkedHashMap<>();
+    private SegmentState activeSegment;
 
     /**
-     * 识别片段身份与字幕记录之间的关联。
+     * 创建字幕管理器。
      *
-     * 只存在于当前进程，不从数据库恢复。
-     */
-    private final Map<SegmentKey, SegmentState> segments =
-            new HashMap<>();
-
-    /**
-     * 创建字幕管理器并恢复所有已保存记录。
-     *
-     * 活动会话和 ASR 片段关联不会从数据库恢复。
+     * 不再将全部历史字幕加载到内存。
+     * 历史记录需要时直接从数据库读取。
      */
     public SubtitleRecordManager(Context context) {
         if (context == null) {
@@ -68,10 +67,6 @@ public final class SubtitleRecordManager {
         database = new SubtitleRecordDatabase(
                 context.getApplicationContext()
         );
-
-        for (SubtitleRecord record : database.loadAll()) {
-            records.put(record.subtitleId, record);
-        }
     }
 
     /**
@@ -82,8 +77,9 @@ public final class SubtitleRecordManager {
             return;
         }
 
-        // Set the state before closing so later calls are rejected.
         closed = true;
+        activeSegment = null;
+
         database.close();
     }
 
@@ -91,6 +87,7 @@ public final class SubtitleRecordManager {
      * 设置当前有效会话。
      *
      * 切换会话不会删除旧字幕记录。
+     * 新会话不继承旧会话的识别片段状态。
      */
     public synchronized void setActiveSession(
             String sessionId,
@@ -112,6 +109,7 @@ public final class SubtitleRecordManager {
 
         activeSessionId = sessionId;
         activeGeneration = generation;
+        activeSegment = null;
     }
 
     /**
@@ -131,6 +129,7 @@ public final class SubtitleRecordManager {
         if (isActiveSession(sessionId, generation)) {
             activeSessionId = null;
             activeGeneration = -1L;
+            activeSegment = null;
         }
     }
 
@@ -159,11 +158,7 @@ public final class SubtitleRecordManager {
             SpeechResult result,
             String sourceId) {
 
-        if (closed) {
-            return null;
-        }
-
-        if (result == null) {
+        if (closed || result == null) {
             return null;
         }
 
@@ -173,18 +168,12 @@ public final class SubtitleRecordManager {
             return null;
         }
 
-        if (result.text == null
+        if (result.segmentId == null
+                || result.segmentId.length() == 0
+                || result.text == null
                 || result.text.trim().length() == 0) {
             return null;
         }
-
-        SegmentKey key = new SegmentKey(
-                result.sessionId,
-                result.generation,
-                result.segmentId
-        );
-
-        SegmentState state = segments.get(key);
 
         SubtitleRecord.EnglishStatus newStatus =
                 convertStatus(result.stability);
@@ -193,14 +182,27 @@ public final class SubtitleRecordManager {
             return null;
         }
 
+        SegmentState state = activeSegment;
+
         /*
-         * 第一次收到该识别片段的结果。
+         * 当前没有活动片段，或者识别结果属于新片段。
          *
-         * 正常情况下第一次文本 revision 为 1。
-         * 即使首次收到的是 FINAL，也保留有效英文文本，
-         * 并立即封存该记录。
+         * 新片段第一次有效文本必须从 revision=1 开始。
          */
-        if (state == null) {
+        if (state == null || !state.matches(result)) {
+
+            /*
+             * 旧片段尚未 FINAL 时，不允许直接切换到新片段。
+             *
+             * 正常 Sherpa worker 顺序是：
+             * 旧片段 FINAL 回调完成 -> 创建新片段 -> 新片段结果回调。
+             *
+             * 如果这里发现旧片段未 FINAL，说明结果顺序不符合预期，
+             * 必须拒绝新片段，不能静默丢弃旧片段状态。
+             */
+            if (state != null && !state.finalized) {
+                return null;
+            }
 
             if (result.revision != 1L) {
                 return null;
@@ -214,7 +216,10 @@ public final class SubtitleRecordManager {
                     newStatus
             );
 
-            state = new SegmentState(
+            SegmentState newState = new SegmentState(
+                    result.sessionId,
+                    result.generation,
+                    result.segmentId,
                     record.subtitleId,
                     result.revision,
                     result.text,
@@ -222,11 +227,12 @@ public final class SubtitleRecordManager {
                     result.isFinal
             );
 
-            // 必须先成功持久化，再更新内存状态。
+            /*
+             * 必须先成功持久化，再更新内存状态。
+             */
             database.save(record);
 
-            segments.put(key, state);
-            records.put(record.subtitleId, record);
+            activeSegment = newState;
 
             return record;
         }
@@ -285,8 +291,11 @@ public final class SubtitleRecordManager {
             return null;
         }
 
+        /*
+         * 历史记录按需从数据库读取，不在内存中缓存全部记录。
+         */
         SubtitleRecord oldRecord =
-                records.get(state.subtitleId);
+                database.getById(state.subtitleId);
 
         if (oldRecord == null) {
             return null;
@@ -302,13 +311,10 @@ public final class SubtitleRecordManager {
                         newStatus
                 );
 
-        // 必须先成功持久化，再更新内存状态。
+        /*
+         * 必须先成功持久化，再更新内存状态。
+         */
         database.save(updatedRecord);
-
-        records.put(
-                updatedRecord.subtitleId,
-                updatedRecord
-        );
 
         state.lastRevision = result.revision;
         state.lastText = result.text;
@@ -346,7 +352,7 @@ public final class SubtitleRecordManager {
             return false;
         }
 
-        SubtitleRecord record = records.get(subtitleId);
+        SubtitleRecord record = database.getById(subtitleId);
 
         if (record == null) {
             return false;
@@ -371,7 +377,6 @@ public final class SubtitleRecordManager {
             );
 
             database.save(updated);
-            records.put(subtitleId, updated);
             return true;
 
         } catch (IllegalArgumentException error) {
@@ -426,7 +431,7 @@ public final class SubtitleRecordManager {
             return false;
         }
 
-        SubtitleRecord record = records.get(subtitleId);
+        SubtitleRecord record = database.getById(subtitleId);
 
         if (record == null) {
             return false;
@@ -445,7 +450,6 @@ public final class SubtitleRecordManager {
             );
 
             database.save(updated);
-            records.put(subtitleId, updated);
             return true;
 
         } catch (IllegalArgumentException error) {
@@ -459,44 +463,71 @@ public final class SubtitleRecordManager {
     public synchronized SubtitleRecord getById(
             String subtitleId) {
 
-        if (subtitleId == null) {
+        if (closed || subtitleId == null) {
             return null;
         }
 
-        return records.get(subtitleId);
+        return database.getById(subtitleId);
     }
 
     /**
-     * 获取指定会话的字幕记录快照。
+     * 查询全部历史字幕记录数量。
+     *
+     * 只执行数据库 COUNT 查询，不加载字幕正文。
      */
-    public synchronized List<SubtitleRecord> getBySession(
-            String sessionId) {
+    public synchronized long countAll() {
 
-        if (sessionId == null) {
+        if (closed) {
+            return 0L;
+        }
+
+        return database.countAll();
+    }
+
+    /**
+     * 分页读取全部历史字幕记录。
+     *
+     * 不会将全部历史记录长期保存在内存中。
+     */
+    public synchronized List<SubtitleRecord> loadPage(
+            int pageSize,
+            int offset) {
+
+        if (closed) {
             return Collections.emptyList();
         }
 
-        List<SubtitleRecord> result = new ArrayList<>();
-
-        for (SubtitleRecord record : records.values()) {
-            if (sessionId.equals(record.sessionId)) {
-                result.add(record);
-            }
-        }
-
-        return Collections.unmodifiableList(result);
+        return Collections.unmodifiableList(
+                new ArrayList<>(
+                        database.loadPage(pageSize, offset)
+                )
+        );
     }
 
     /**
-     * 获取全部字幕记录快照。
+     * 分页读取指定会话和代次的字幕记录。
      *
-     * 返回列表不可修改。
-     * SubtitleRecord 本身也是不可变对象。
+     * 不读取其他会话的数据。
      */
-    public synchronized List<SubtitleRecord> getAll() {
+    public synchronized List<SubtitleRecord> loadBySessionPage(
+            String sessionId,
+            long generation,
+            int pageSize,
+            int offset) {
+
+        if (closed) {
+            return Collections.emptyList();
+        }
 
         return Collections.unmodifiableList(
-                new ArrayList<>(records.values())
+                new ArrayList<>(
+                        database.loadBySessionPage(
+                                sessionId,
+                                generation,
+                                pageSize,
+                                offset
+                        )
+                )
         );
     }
 
@@ -560,73 +591,15 @@ public final class SubtitleRecordManager {
     }
 
     /**
-     * 一个 ASR 识别片段的完整身份。
+     * 保存当前识别片段的最新处理状态。
      *
-     * timelineSegmentId 不属于这里的身份键，
-     * 不能代替 segmentId。
+     * 不保存历史片段状态。
      */
-    private static final class SegmentKey {
+    private static final class SegmentState {
 
         private final String sessionId;
         private final long generation;
         private final String segmentId;
-
-        SegmentKey(
-                String sessionId,
-                long generation,
-                String segmentId) {
-
-            if (sessionId == null
-                    || sessionId.length() == 0
-                    || segmentId == null
-                    || segmentId.length() == 0) {
-                throw new IllegalArgumentException(
-                        "Invalid segment identity"
-                );
-            }
-
-            this.sessionId = sessionId;
-            this.generation = generation;
-            this.segmentId = segmentId;
-        }
-
-        @Override
-        public boolean equals(Object object) {
-
-            if (this == object) {
-                return true;
-            }
-
-            if (!(object instanceof SegmentKey)) {
-                return false;
-            }
-
-            SegmentKey other = (SegmentKey) object;
-
-            return generation == other.generation
-                    && sessionId.equals(other.sessionId)
-                    && segmentId.equals(other.segmentId);
-        }
-
-        @Override
-        public int hashCode() {
-
-            int result = sessionId.hashCode();
-
-            result = 31 * result
-                    + (int) (generation ^ (generation >>> 32));
-
-            result = 31 * result + segmentId.hashCode();
-
-            return result;
-        }
-    }
-
-    /**
-     * 保存一个识别片段的最新处理状态。
-     */
-    private static final class SegmentState {
-
         private final String subtitleId;
 
         private long lastRevision;
@@ -637,17 +610,31 @@ public final class SubtitleRecordManager {
         private boolean finalized;
 
         SegmentState(
+                String sessionId,
+                long generation,
+                String segmentId,
                 String subtitleId,
                 long lastRevision,
                 String lastText,
                 SubtitleRecord.EnglishStatus lastStatus,
                 boolean finalized) {
 
+            this.sessionId = sessionId;
+            this.generation = generation;
+            this.segmentId = segmentId;
             this.subtitleId = subtitleId;
             this.lastRevision = lastRevision;
             this.lastText = lastText;
             this.lastStatus = lastStatus;
             this.finalized = finalized;
+        }
+
+        boolean matches(SpeechResult result) {
+
+            return result != null
+                    && sessionId.equals(result.sessionId)
+                    && generation == result.generation
+                    && segmentId.equals(result.segmentId);
         }
     }
 }
