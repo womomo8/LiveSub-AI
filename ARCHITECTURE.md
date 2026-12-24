@@ -19,17 +19,26 @@ LiveSub AI 是一个独立运行、支持兼容播放器集成的 Android 实时
 系统必须满足以下原则：
 
 1. 系统音频可以独立作为输入入口。
+
 2. 兼容播放器可以提供音频、字幕文本和播放时间信息。
+
 3. 所有输入共用统一字幕处理核心。
+
 4. 英文字幕优先生成、保存和显示。
+
 5. 中文翻译异步执行，不能阻塞英文字幕。
+
 6. 字幕记录不依赖显示队列才能存在。
+
 7. 播放会话切换、seek 和异步结果返回具有明确的身份隔离。
+
 8. VoxNexus 是本地翻译推理的唯一权威实现。
+
 9. 模型文件与 APK 分离，并受到完整生命周期管理。
+
 10. 所有模块必须考虑 Android 9、ARM32 和 2 GB RAM 的运行约束。
 
-2. 总体架构
+11. 总体架构
 
 系统采用分层、模块化结构。
 
@@ -346,8 +355,8 @@ JNI 的 Java 声明、C++ 导出符号、参数、返回值和回调方法必须
 nativeLoad(String path) -> String
 
 nativeTranslate(
-    String text,
-    MainActivity callbackTarget
+String text,
+MainActivity callbackTarget
 ) -> String
 
 nativeCancel() -> void
