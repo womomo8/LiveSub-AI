@@ -594,11 +594,39 @@ public final class TranslationCoordinator implements AutoCloseable {
             return;
         }
 
-        if (task.future != null) {
-            task.future.cancel(true);
-            executor.remove(task.future);
+        /*
+         * Remove the task from the coordinator before touching external
+         * components. The caller holds lock, so no new task can replace it
+         * during this operation.
+         */
+        tasksBySubtitle.remove(task.subtitleId);
+
+        FutureTask<Void> future = task.future;
+
+        if (future != null) {
+            try {
+                future.cancel(true);
+            } catch (Throwable error) {
+                Log.w(TAG,
+                        "Unable to interrupt translation task: "
+                                + task.taskId,
+                        error);
+            }
+
+            try {
+                executor.remove(future);
+            } catch (Throwable error) {
+                Log.w(TAG,
+                        "Unable to remove queued translation task: "
+                                + task.taskId,
+                        error);
+            }
         }
 
+        /*
+         * Native cancellation is independent of database persistence.
+         * A database exception must never prevent the native cancel call.
+         */
         if (task.running) {
             try {
                 engine.cancel();
@@ -610,17 +638,22 @@ public final class TranslationCoordinator implements AutoCloseable {
         }
 
         if (persistCancelled) {
-            records.applyTranslationResult(
-                    task.sessionId,
-                    task.generation,
-                    task.subtitleId,
-                    task.subtitleVersion,
-                    null,
-                    SubtitleRecord.ChineseStatus.CANCELLED
-            );
+            try {
+                records.applyTranslationResult(
+                        task.sessionId,
+                        task.generation,
+                        task.subtitleId,
+                        task.subtitleVersion,
+                        null,
+                        SubtitleRecord.ChineseStatus.CANCELLED
+                );
+            } catch (Throwable error) {
+                Log.e(TAG,
+                        "Unable to persist cancelled translation: "
+                                + task.taskId,
+                        error);
+            }
         }
-
-        tasksBySubtitle.remove(task.subtitleId);
     }
 
     private void cancelAllTasksLocked(
@@ -629,27 +662,41 @@ public final class TranslationCoordinator implements AutoCloseable {
         List<TranslationTask> pending =
                 new ArrayList<>(tasksBySubtitle.values());
 
+        /*
+         * Cancel each task independently. One failed database operation
+         * must not prevent later tasks from being interrupted.
+         */
         for (TranslationTask task : pending) {
-
             cancelTaskLocked(task, true);
 
-            SubtitleRecord updated =
-                    records.getById(task.subtitleId);
+            try {
+                SubtitleRecord updated =
+                        records.getById(task.subtitleId);
 
-            if (updated != null) {
-                changedRecords.add(updated);
+                if (updated != null) {
+                    changedRecords.add(updated);
+                }
+            } catch (Throwable error) {
+                Log.e(TAG,
+                        "Unable to reload cancelled subtitle: "
+                                + task.subtitleId,
+                        error);
             }
         }
 
+        /*
+         * Always issue a final engine-wide cancellation, including when
+         * task bookkeeping or database persistence failed.
+         */
         try {
             engine.cancel();
         } catch (Throwable error) {
             Log.w(TAG,
                     "Unable to cancel translation engine",
                     error);
+        } finally {
+            tasksBySubtitle.clear();
         }
-
-        tasksBySubtitle.clear();
     }
 
     private void notifyRecordsUpdated(
@@ -718,7 +765,6 @@ public final class TranslationCoordinator implements AutoCloseable {
         boolean performClose = false;
 
         synchronized (lock) {
-
             if (!closed) {
                 closed = true;
                 performClose = true;
@@ -727,28 +773,39 @@ public final class TranslationCoordinator implements AutoCloseable {
                 activeGeneration = -1L;
 
                 /*
-                 * Cancellation and record persistence are best-effort.
-                 * A database/runtime failure here must not bypass the
-                 * executor shutdown and native-engine cleanup below.
+                 * cancelAllTasksLocked isolates failures per task and
+                 * always attempts engine.cancel(). Keep this outer guard
+                 * as a final protection against unexpected runtime errors.
                  */
                 try {
-                    cancelAllTasksLocked(
-                            new ArrayList<>()
-                    );
+                    cancelAllTasksLocked(new ArrayList<>());
                 } catch (Throwable error) {
                     Log.e(TAG,
-                            "Unable to cancel all translation tasks",
+                            "Unexpected error while cancelling translation tasks",
                             error);
+
+                    /*
+                     * Even if task bookkeeping failed, do not skip native
+                     * cancellation. It is safe to issue this more than once.
+                     */
+                    try {
+                        engine.cancel();
+                    } catch (Throwable cancelError) {
+                        Log.e(TAG,
+                                "Unable to cancel native engine during close",
+                                cancelError);
+                    } finally {
+                        tasksBySubtitle.clear();
+                    }
                 }
             }
         }
 
         /*
-         * Only the first caller performs shutdown.
-         * Other callers wait for the complete shutdown signal.
+         * Only the first caller performs shutdown. Concurrent callers
+         * wait until the executor has terminated and engine cleanup ended.
          */
         if (!performClose) {
-
             boolean interrupted = false;
 
             while (true) {
@@ -763,75 +820,66 @@ public final class TranslationCoordinator implements AutoCloseable {
             if (interrupted) {
                 Thread.currentThread().interrupt();
             }
-
             return;
         }
 
         boolean interrupted = false;
 
         try {
+            /*
+             * Cancellation has already been requested above. Interrupt
+             * queued/running Java work, then wait until no worker can
+             * access SubtitleRecordManager.
+             */
+            try {
+                executor.shutdownNow();
+            } catch (Throwable shutdownError) {
+                Log.e(TAG,
+                        "shutdownNow failed; attempting orderly shutdown",
+                        shutdownError);
+                executor.shutdown();
+            }
 
             /*
-             * shutdownNow() interrupts the worker and removes queued
-             * tasks. Do not close the native engine until the worker
-             * has actually terminated.
+             * Do not time out and do not release closeCompleted early.
+             * If native inference cannot be stopped, the caller remains
+             * waiting on this background shutdown thread and the database
+             * must remain open. This is safer than a use-after-close race.
              */
-            executor.shutdownNow();
-
             while (!executor.isTerminated()) {
                 try {
-                    executor.awaitTermination(
-                            1L,
-                            TimeUnit.SECONDS
-                    );
+                    executor.awaitTermination(1L, TimeUnit.SECONDS);
                 } catch (InterruptedException error) {
                     interrupted = true;
                 }
             }
 
-        } catch (Throwable error) {
-
             /*
-             * A failure to stop the executor means native resources
-             * must not be released while inference may still be using
-             * them. Log the failure; the executor shutdown APIs are
-             * expected not to throw under normal operation.
+             * The worker is now fully terminated. It can no longer call
+             * the engine or access subtitle records, so native resources
+             * may be released safely.
              */
-            Log.e(TAG,
-                    "Unable to stop translation executor safely",
-                    error);
+            try {
+                engine.close();
+            } catch (Throwable error) {
+                Log.e(TAG,
+                        "Unable to close translation engine",
+                        error);
+            }
+
+            Log.i(TAG, "Translation coordinator close completed");
 
         } finally {
+            /*
+             * This latch is the contract with Service shutdown:
+             * count it down only after executor termination and the
+             * engine-close attempt. Never signal completion while a
+             * translation worker may still use the database.
+             */
+            closeCompleted.countDown();
 
-            try {
-                if (executor.isTerminated()) {
-                    try {
-                        engine.close();
-                    } catch (Throwable error) {
-                        Log.e(TAG,
-                                "Unable to close translation engine",
-                                error);
-                    }
-                } else {
-                    Log.e(TAG,
-                            "Translation executor did not terminate; "
-                                    + "native engine was not closed");
-                }
-
-                Log.i(TAG,
-                        "Translation coordinator close finished");
-
-            } finally {
-
-                /*
-                 * Wake concurrent close() callers only after the
-                 * shutdown attempt and any safe engine cleanup.
-                 */
-                closeCompleted.countDown();
-
-                if (interrupted) {
-                    Thread.currentThread().interrupt();
-                }
+            if (interrupted) {
+                Thread.currentThread().interrupt();
             }
         }
     }
