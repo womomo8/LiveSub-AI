@@ -1,949 +1,1250 @@
 LiveSub AI — 核心数据契约
 
-版本：1.0
-文档性质：唯一核心数据契约文件
-适用范围：LiveSub AI 全部模块、音频来源、识别引擎和后续扩展
+版本：2.0
+文档性质：核心数据契约
+适用范围：LiveSub AI 的音频输入、音频预处理、语音识别、时间轴处理、字幕记录、离线翻译及后续播放器接入。
 
 ---
 
-一、文档地位与基本原则
+一、文档地位与依据
 
-本文件是 LiveSub AI 唯一的核心数据契约定义文件。
+本文件定义 LiveSub AI 跨模块传递的数据结构、字段语义、时间单位、模型资源和生命周期约束。
 
-本文件统一定义：
+本文件与 "ARCHITECTURE.md" 共同构成项目设计依据：
 
-- 核心身份体系；
-- 原始音频数据；
-- 音频采样位置和时间锚点；
-- 预处理采样映射；
-- ASR 输入流位置；
+- "ARCHITECTURE.md" 定义系统架构、模块边界和处理原则。
+- 本文件定义模块之间的数据结构及其语义。
+
+1.1 事实依据优先级
+
+涉及已有实现的数据结构和接口时，必须遵循以下优先级：
+
+1. LiveSub AI 测试版实际源码及其数据类。
+2. 独立项目 VoxNexus-TV-Translator 的实际引擎、JNI 和模型实现。
+3. LiveSub 对上述实现的封装和集成代码。
+4. 本文件中的统一逻辑约定。
+5. 尚未实现的后续扩展设计。
+
+不得为了维持旧文档中的描述而改变实际代码已经确定的数据语义。
+
+不得将规划中的类型、字段、接口或行为描述为测试版已经实现。
+
+1.2 数据契约范围
+
+本文件定义：
+
+- 会话与音频来源身份；
+- 原始音频帧；
+- 音频采样位置；
+- 音频时间锚点；
+- PCM 预处理输出；
+- ASR 输入流；
 - 原始识别结果；
 - 时间轴增强结果；
 - 字幕记录；
-- 翻译任务及结果关联；
-- 时间单位、未知值、合法值和版本规则。
+- 翻译任务与结果；
+- VoxNexus 模型及 JNI 接口；
+- Sherpa-ONNX 模型资源；
+- 模型使用租约；
+- 后续播放器输入的数据边界。
 
-所有模块必须遵守本文件。
-
-本文件与 "ARCHITECTURE.md" 共同构成项目最高级设计依据：
-
-- "ARCHITECTURE.md" 定义系统架构、模块边界和处理原则。
-- 本文件定义跨模块传递的数据结构及其语义。
-
-代码与本文件冲突时，应修改代码，不得为了迁就现有实现而改变已经确认的数据契约。
-不得通过放宽校验规则来掩盖数据来源或映射错误。
-
-核心数据契约需要变更时，必须先说明变更原因、影响范围、兼容性、迁移方案和验证方法。
-
-本文件不记录开发进度、当前代码完成情况、临时测试结果或待办事项。
+具体算法、滤波器系数、推理内部实现和界面布局不属于本文件的永久数据契约。
 
 ---
 
 二、全局身份体系
 
-系统必须严格区分以下身份。
+系统需要区分以下身份：
 
 身份| 类型| 含义
-sessionId| String| 一次播放会话的唯一标识
-generation| long| 会话代次，用于隔离同一会话生命周期中的旧任务
-sourceId| String| 音频来源标识
-timelineSegmentId| String| 一段连续音频时间轴的标识
-segmentId| String| 一段连续 ASR 识别片段的标识
-subtitleId| String| 一条字幕记录的唯一标识
-subtitleVersion| long| 同一字幕记录英文文本的修订版本
-sequence| long| 同一音频来源内的音频块顺序编号
+"sessionId"| String| 一次字幕处理会话的唯一标识
+"generation"| long| 会话代次，用于隔离旧任务与新任务
+"sourceId"| String| 音频或字幕来源标识
+"timelineSegmentId"| String| 一段连续音频时间轴的标识
+"segmentId"| String| 一个连续 ASR 识别片段的标识
+"revision"| long| 同一识别片段内的文本修订版本
+"subtitleId"| String| 一条字幕记录的唯一标识
+"subtitleVersion"| long| 同一字幕记录的英文文本版本
+"sequence"| long| 同一音频来源内的音频帧顺序编号
+"taskId"| String| 一项翻译任务的唯一标识
 
 2.1 身份关系
 
-1. "sessionId" 标识播放会话，不得用其他身份代替。
-2. "generation" 用于区分会话代次，旧代次任务不得修改新代次数据。
-3. "sourceId" 用于区分系统音频、播放器音频等输入来源。
-4. "timelineSegmentId" 标识连续音频时间段。
-5. "segmentId" 标识连续 ASR 识别片段。
-6. "subtitleId" 标识字幕记录，不等同于识别片段身份。
-7. "subtitleVersion" 只表示同一字幕记录内部的英文文本版本。
-8. "sequence" 用于检测音频块丢失、重复和乱序。
+- "sessionId" 标识一次字幕处理会话。
+- "generation" 标识该会话当前有效代次。
+- "sourceId" 标识输入来源。
+- "timelineSegmentId" 标识连续音频时间段。
+- "segmentId" 标识识别引擎产生的连续识别片段。
+- "subtitleId" 标识持久化字幕记录。
+- "revision" 只属于识别片段。
+- "subtitleVersion" 只属于字幕记录。
+- "taskId" 只属于翻译任务。
 
-2.2 不得混用的身份
+这些身份不能相互替代。
 
-以下身份具有不同生命周期：
+一个音频时间段可以产生多个 ASR 识别片段。
 
-- 播放会话；
-- 音频来源；
-- 连续音频时间段；
-- ASR 识别片段；
-- 字幕记录；
-- 字幕文本版本。
+一个识别片段可以产生多个文本修订结果。
 
-一个 "timelineSegmentId" 可以关联多个 "segmentId"。
+一条字幕记录可以经历多次英文文本更新。
 
-一个 "segmentId" 必须明确关联所属的 "timelineSegmentId"；无法确定时必须标记不可用，不得伪造。
+一个字幕版本可以关联一次或多次翻译尝试，但旧版本的翻译结果不得覆盖新版本。
 
-一个字幕记录可以对应一个识别片段的多个文本修订版本。
+2.2 生命周期隔离
 
-2.3 生命周期隔离
+异步处理的数据必须能够关联所属会话及代次。
 
-所有跨线程、跨队列、跨进程和异步返回的数据，必须能够关联其所属的会话及有效代次。
+任务返回时至少需要检查：
 
-异步任务返回时必须检查：
+- 会话是否仍然有效；
+- "generation" 是否匹配；
+- 字幕记录是否仍然存在；
+- "subtitleVersion" 是否匹配；
+- 当前任务是否仍是该字幕的有效任务。
 
-- "sessionId" 是否仍然有效；
-- "generation" 是否仍然有效；
-- 对应字幕记录是否仍然存在；
-- 对应文本版本是否仍然有效。
-
-旧会话或旧版本的结果不得覆盖新数据。
+旧代次、旧字幕版本和已取消任务的结果不得污染当前数据。
 
 ---
 
-三、统一原始音频数据 AudioFrame
+三、原始音频数据 AudioFrame
 
-"AudioFrame" 是所有音频来源进入 LiveSub AI 后使用的统一原始音频数据单元。
+"AudioFrame" 是音频采集层向音频处理层传递的原始音频数据单元。
 
-系统音频和播放器音频必须遵循同一数据契约。
+当前实现的数据结构以 PCM16 为基础。
 
-3.1 核心字段
+3.1 实际字段
 
 字段| 类型| 含义
-sessionId| String| 播放会话标识
-generation| long| 会话代次
-sourceId| String| 音频来源标识
-sequence| long| 当前来源内递增的音频块序号
-timestampUs| long| 音频块读取完成附近的单调时钟时间
-sampleRate| int| 原始音频采样率，单位 Hz
-channels| int| 声道数
-encoding| int| 音频编码标识
-pcm16| short[]| PCM16 音频数据；仅适用于 PCM16 编码
-sampleCount| int| 当前音频块每声道的采样帧数
-sourceSampleFrameIndex| long| 当前音频块首采样帧在所属时间段内的位置
-timelineSegmentId| String| 所属连续音频时间段
-discontinuity| boolean| 当前音频块是否处于音频不连续之后
-discontinuityReason| String| 不连续原因；没有原因时为空
+"sessionId"| String| 会话标识
+"generation"| long| 会话代次
+"sourceId"| String| 音频来源标识
+"sequence"| long| 音频帧顺序编号
+"timestampUs"| long| 音频块读取完成附近的时间
+"sampleRate"| int| 原始采样率，Hz
+"channels"| int| 声道数
+"encoding"| int| 音频编码标识
+"pcm16"| short[]| PCM16 交错音频数据
+"sampleCount"| int| 每声道采样帧数
+"sourceSampleFrameIndex"| long| 当前块首采样帧位置
+"timelineSegmentId"| String| 所属连续音频时间段
+"discontinuity"| boolean| 是否处于音频不连续之后
+"discontinuityReason"| String| 不连续原因
 
-"encoding" 必须有明确的编码标识定义。当前 PCM16 输入使用项目约定的 PCM16 编码值。其他编码不得仅凭数组类型推断。
-
-3.2 timestampUs 的时间语义
+3.2 时间戳语义
 
 "timestampUs" 使用 Android "elapsedRealtime" 单调时钟基准，单位为微秒。
 
-它表示音频块读取完成附近的时间，不代表：
+它表示音频块读取完成附近的时间。
 
-- 硬件首样本采集时间；
-- 音频块中每个样本的精确采集时间；
+它不表示：
+
+- 硬件首样本的精确采集时间；
+- 音频块中每个样本的硬件时间；
 - 播放器媒体 PTS；
 - 视频播放时间；
-- 字幕绝对时间。
+- 字幕的绝对时间。
 
-不得将读取完成时间冒充硬件时间戳。
+不得将读取完成时间描述为硬件采集时间。
 
-如果上游无法提供有效的单调时钟时间，必须使用明确的未知值，不得伪造时间。
+3.3 当前 PCM 格式
 
-3.3 sampleCount 的语义
+当前预处理器要求：
 
-"sampleCount" 表示每声道的采样帧数量，不是交错 PCM 数组中的元素数量。
+属性| 值
+采样率| 48000 Hz
+声道数| 2
+编码| PCM16
+编码标识| 2
+数据类型| "short[]"
 
-例如：
-
-48kHz、双声道、PCM16，PCM 数组包含 4096 个 short：
-
-- short 数量：4096；
-- 声道数：2；
-- 每声道采样帧数：2048；
-- "sampleCount"：2048；
-- 音频时长约为 42.67ms。
-
-对于交错 PCM 数据：
+交错双声道 PCM 数据必须满足：
 
 "pcm16.length = sampleCount × channels"
 
-3.4 原始采样位置
+例如，4096 个 "short"、双声道：
 
-同一连续音频时间段内，采样位置必须连续。
+- PCM 数组元素数量：4096；
+- 声道数：2；
+- 每声道采样帧数：2048；
+- "sampleCount"：2048。
 
-当前音频块结束位置：
+3.4 采样位置
+
+"sourceSampleFrameIndex" 表示当前块首采样帧在所属连续音频时间段中的位置。
+
+它不是 PCM 数组下标。
+
+当前块结束位置：
 
 "endSampleFrameIndex = sourceSampleFrameIndex + sampleCount"
 
-下一块连续音频的起始位置必须等于上一块的结束位置。
+同一连续时间段内，正常连续音频块的采样位置必须连续。
 
-"sourceSampleFrameIndex" 表示每声道采样帧位置，不是 PCM 数组索引。
+发生丢帧、队列溢出、来源切换或时间轴重建时，必须标记不连续，并建立新的连续时间段。
 
-采样位置不得因为队列消费速度、线程调度或识别器处理速度变化而改变。
+当前实现中，队列丢弃最旧音频块时使用的原因标识为：
 
-3.5 AudioFrame 连续性约束
+"QUEUE_OVERFLOW_DROP_OLDEST"
 
-同一连续时间段内必须满足：
+3.5 数据所有权
 
-- 会话身份一致；
-- 会话代次一致；
-- 来源身份一致；
-- 时间段身份一致；
-- 音频块顺序有效；
-- 采样位置连续；
-- 音频格式明确。
+"AudioFrame" 保存传入的 "short[]" 引用，不会在构造时自动复制 PCM 数组。
 
-发生音频缺口、来源切换或时间轴重建时，必须结束原时间段，并为后续连续音频建立新的 "timelineSegmentId"。
+调用方必须保证音频数组在消费完成之前不会被复用或修改。
 
-不得将缺口两侧的数据伪装成连续音频。
+"copyWithTimelineSegment()" 会创建新的 "AudioFrame"，但与原对象共享 PCM 数组。
 
-原始音频数据不得被预处理器直接修改。
+因此，复制时间轴元数据不代表复制音频数据。
 
 ---
 
-四、采样位置和时间基准
+四、时间基准与采样位置
 
-4.1 原始采样位置
-
-每个连续音频时间段独立维护原始采样位置。
-
-设：
-
-- "F"：原始采样率，单位 Hz；
-- "N"：当前音频块每声道采样帧数；
-- "P"：当前音频块首采样帧位置。
-
-当前音频块结束位置：
-
-"P_end = P + N"
-
-所有采样位置必须使用明确的采样率和所属时间段解释。
-
-不同采样率、不同来源或不同时间段的采样位置不得直接比较或相加。
-
-4.2 时间基准必须分离
-
-系统必须区分：
-
-1. 原始音频采样位置；
-2. 预处理输入采样位置；
-3. 预处理输出采样位置；
-4. ASR 输入流累计采样位置；
-5. ASR 识别片段内部相对时间；
-6. ASR 输入流内相对时间；
-7. Android elapsedRealtime 单调时钟时间；
-8. 播放器媒体时间；
-9. 字幕显示时间。
-
-这些时间基准不得混用。
-
-4.3 统一时间单位
+系统必须严格区分以下时间或位置：
 
 数据| 单位
-采样位置| 采样帧
-采样率| Hz
-elapsedRealtime 时间| 微秒
-字幕时间范围| 微秒
+原始音频采样位置| 每声道采样帧
+原始音频采样率| Hz
+预处理输入采样位置| 输入采样帧
+预处理输出采样位置| 输出采样点
+ASR 输入采样位置| ASR 采样点
 ASR 片段起点| 秒
 Token 原始时间戳| 秒
-时间不确定度| 微秒
+"elapsedRealtime" 时间| 微秒
+字幕时间范围| 微秒
+记录创建和更新时间| 毫秒
 
-不得在没有明确转换规则的情况下混合秒和微秒。
+不同采样空间的位置不得直接相加或比较。
 
-4.4 未知时间值
+4.1 未知时间值
 
-统一使用：
+当前实现使用：
 
-- 微秒未知值："UNKNOWN_TIME_US = -1L"
-- 秒级 ASR 起点未知值："UNKNOWN_TIME_SECONDS = -1.0f"
+- 微秒未知值："-1L"
+- ASR 秒级未知值："-1.0f"
+- 未知采样位置："-1L"
 
 未知值不代表零。
 
-合法时间字段必须遵循各自的数据校验规则。
+不得将未知值替换为零，也不得将未知值参与正常时间计算。
 
-不得使用 "0" 代替未知时间。
+4.2 采样位置换算
+
+在采样率不变、时间段连续的前提下：
+
+"durationUs = sampleCount × 1000000 / sampleRate"
+
+采样位置转换为时间必须明确：
+
+- 采样率；
+- 所属时间段；
+- 参考采样位置；
+- 参考时间；
+- 时间锚点质量。
+
+不得跨来源或跨时间段使用同一个锚点。
 
 ---
 
 五、音频时间锚点 AudioTimelineAnchor
 
-"AudioTimelineAnchor" 用于建立原始音频采样位置与 Android elapsedRealtime 单调时钟之间的对应关系。
+"AudioTimelineAnchor" 用于建立原始音频采样位置与 Android "elapsedRealtime" 时间之间的映射。
 
-5.1 字段
+5.1 实际字段
 
 字段| 类型| 含义
-sessionId| String| 播放会话标识
-generation| long| 会话代次
-sourceId| String| 音频来源标识
-timelineSegmentId| String| 连续音频时间段标识
-sampleRate| int| 对应原始音频采样率
-sampleFrameIndex| long| 锚点对应的原始采样帧位置
-elapsedRealtimeUs| long| 锚点对应的单调时钟时间
-anchorQuality| AnchorQuality| 时间锚点质量
-uncertaintyUs| long| 时间不确定度
+"sessionId"| String| 会话标识
+"generation"| long| 会话代次
+"sourceId"| String| 音频来源
+"timelineSegmentId"| String| 连续音频时间段
+"sampleRate"| int| 采样率
+"sampleFrameIndex"| long| 锚点对应采样帧
+"elapsedRealtimeUs"| long| 锚点对应单调时钟时间
+"anchorQuality"| AnchorQuality| 锚点质量
+"uncertaintyUs"| long| 时间不确定度
 
 5.2 AnchorQuality
 
 允许的状态：
 
-- "MONOTONIC_ESTIMATED"：根据读取完成时间和采样位置估算。
-- "HARDWARE_VERIFIED"：使用经过实际验证的硬件音频时间戳。
-- "UNAVAILABLE"：无法建立可用时间锚点。
+状态| 含义
+"MONOTONIC_ESTIMATED"| 根据读取完成时间和采样长度估算
+"HARDWARE_VERIFIED"| 经过验证的硬件时间戳
+"UNAVAILABLE"| 无法建立有效时间锚点
 
-只有经过实际验证的硬件时间戳才能标记为 "HARDWARE_VERIFIED"。
+当前音频采集实现通过读取完成时间估算块首采样时间。
 
-根据读取完成时间推算的时间必须标记为 "MONOTONIC_ESTIMATED"。
+估算公式：
 
-5.3 uncertaintyUs
+"estimatedStartUs = timestampUs - sampleCount × 1000000 / sampleRate"
 
-"uncertaintyUs" 表示时间锚点的不确定度，单位为微秒。
+当前这种估算必须标记为：
 
-"UNKNOWN_TIME_US" 表示不确定度尚未测量，不代表误差为零。
+"MONOTONIC_ESTIMATED"
 
-没有实际测量依据时，不得填写一个看似精确的误差值。
+不得标记为 "HARDWARE_VERIFIED"。
 
-5.4 读取完成时间估算
+5.3 不确定度
 
-对于读取完成时间 "T_read"、每声道采样帧数 "N" 和采样率 "F"：
+"uncertaintyUs" 表示时间锚点的不确定度。
 
-"T_start ≈ T_read - N × 1,000,000 / F"
+"-1L" 表示尚未测量。
 
-该公式用于估算音频块首采样时间。
+没有实际测量依据时，不得填写看似精确的误差值。
 
-估算结果必须保留 "MONOTONIC_ESTIMATED" 质量标记。
+5.4 映射约束
 
-不得把估算结果描述为硬件精确采集时间。
+在相同会话、代次、来源、时间段和采样率下：
 
-5.5 单锚点映射
-
-在同一会话、同一代次、同一来源、同一连续时间段内，可以使用单锚点进行采样位置换算：
-
-"T(P) = T0 + (P - P0) × 1,000,000 / F"
+"T(P) = T0 + (P - P0) × 1000000 / F"
 
 其中：
 
-- "P"：待映射采样位置；
-- "P0"：锚点采样位置；
-- "T0"：锚点单调时钟时间；
-- "F"：原始采样率。
+- "P" 为待映射采样位置；
+- "P0" 为锚点采样位置；
+- "T0" 为锚点单调时钟时间；
+- "F" 为采样率。
 
-映射必须校验完整身份，禁止跨会话、跨来源或跨时间段使用锚点。
+映射结果的质量不得高于原始锚点质量。
 
-单锚点换算只表示依据该锚点和采样率进行的时间估算，不代表已经验证了硬件时钟精度，也不代表媒体播放时间。
-
-发生音频缺口或时间段重建时，必须重新建立映射，不得跨越缺口继续使用旧锚点。
+发生音频缺口或时间段重建时，必须重新建立映射。
 
 ---
 
-六、预处理采样映射
+六、PCM 预处理与 ProcessedAudio
 
-预处理模块必须保留预处理输出样本与原始音频采样位置之间的对应关系。
+当前预处理器为：
 
-不得把预处理输出采样位置覆盖原始音频采样位置。
+"Pcm16AudioPreprocessor"
 
-6.1 统一映射对象
+它将原始双声道 PCM16 转换为 Sherpa-ONNX 所需的单声道浮点采样数据。
 
-预处理映射必须能够表达以下信息：
+6.1 实际输入输出格式
 
-字段| 含义
-sessionId| 所属会话
-generation| 所属会话代次
-sourceId| 原始音频来源
-timelineSegmentId| 连续音频时间段
-sequence| 对应原始音频块序号
-captureArrivalTimeUs| 原始音频块读取完成时间
-inputSampleRate| 原始输入采样率
-outputSampleRate| 预处理输出采样率
-inputStartSample| 本批原始输入采样起始位置
-inputEndSample| 本批原始输入采样结束位置
-outputStartSample| 本批 ASR 输出采样起始位置
-outputEndSample| 本批 ASR 输出采样结束位置
-firstOutputSourceSampleIndex| 首个输出样本对应的原始输入采样中心位置
-lastOutputSourceSampleIndex| 最后一个输出样本对应的原始输入采样中心位置
-decimationPhase| 降采样相位
-filterGroupDelaySamples| 滤波器群延迟，单位为输入采样帧
-warmupSamplesSkipped| 本批预热跳过的输入采样帧数量
-warmupState| 预热状态
-discontinuity| 是否处于音频不连续后的重新处理阶段
-mappingQuality| 采样位置映射质量
+属性| 输入| 输出
+采样率| 48000 Hz| 16000 Hz
+声道数| 2| 1
+数据类型| PCM16 "short[]"| "float[]"
+编码| PCM16| 浮点采样
+采样关系| 原始采样帧| 降采样输出点
 
-6.2 区间规则
+当前处理包括：
 
-所有输入和输出采样范围统一采用左闭右开区间：
+1. 读取双声道 PCM16；
+2. 双声道转单声道；
+3. FIR 滤波；
+4. 按 3 倍抽取；
+5. 输出 16 kHz 浮点采样数据；
+6. 记录输出样本与原始采样位置的映射。
+
+6.2 ProcessedAudio 字段
+
+字段| 类型| 含义
+"sessionId"| String| 会话标识
+"generation"| long| 会话代次
+"sourceId"| String| 原始音频来源
+"timelineSegmentId"| String| 连续音频时间段
+"sequence"| long| 对应原始音频帧序号
+"captureArrivalTimeUs"| long| 原始音频读取完成时间
+"samples"| float[]| 单声道输出采样
+"inputSampleRate"| int| 输入采样率
+"outputSampleRate"| int| 输出采样率
+"inputStartSample"| long| 输入区间起点
+"inputEndSample"| long| 输入区间终点
+"outputStartSample"| long| 输出区间起点
+"outputEndSample"| long| 输出区间终点
+"firstOutputSourceSampleIndex"| long| 首个输出样本对应的原始采样位置
+"lastOutputSourceSampleIndex"| long| 最后一个输出样本对应的原始采样位置
+"decimationPhase"| int| 抽取相位
+"filterGroupDelaySamples"| int| 滤波群延迟，单位为输入采样帧
+"warmupSamplesSkipped"| int| 预热阶段跳过的输入采样帧数
+"warmupState"| WarmupState| 预热状态
+"discontinuity"| boolean| 是否处于不连续后的重新处理阶段
+"mappingQuality"| MappingQuality| 映射质量
+
+6.3 采样区间
+
+输入和输出采样范围均采用左闭右开区间：
 
 "[startSample, endSample)"
 
-因此：
+区间长度：
 
-- 区间包含 "startSample"；
-- 不包含 "endSample"；
-- 区间长度等于 "endSample - startSample"。
+"endSample - startSample"
 
-输入采样位置和输出采样位置属于不同采样空间，不得混用。
+输入采样位置与输出采样位置属于不同采样空间。
 
-6.3 映射质量
+不得把两者视为同一坐标。
 
-"mappingQuality" 只描述采样位置映射的可靠程度，不代表绝对时间锚点已经验证。
+6.4 当前预处理状态
 
-采样映射有效不等于绝对时间有效。
+预处理器维护：
 
-绝对时间仍必须依赖有效的 "AudioTimelineAnchor"。
+- 已处理输入采样帧数；
+- 已输出采样点数；
+- 下一预期原始采样位置；
+- FIR 历史状态；
+- 待处理的不连续状态。
 
-6.4 无输出样本
+预处理器发生不连续后必须重置相应状态，不能把缺口两侧的数据当成连续滤波输入。
 
-如果本批预处理没有产生有效输出样本：
+6.5 映射原则
 
-- 不得伪造首个输出采样位置；
-- 不得伪造最后一个输出采样位置；
-- 不得伪造输出采样范围；
-- 降采样相位必须明确标记不可用。
+"ProcessedAudio" 的映射信息必须与实际输出样本一致。
 
-未知采样位置使用项目约定的未知采样位置值 "-1L"。
+没有输出样本时，不得伪造输出范围或首尾映射位置。
 
-6.5 预热和滤波实现
+"mappingQuality" 只描述采样映射可靠性，不代表绝对时间已经验证。
 
-滤波器群延迟、预热跳过数量、降采样相位必须具有明确的采样单位和映射语义。
-
-具体滤波器阶数、系数、算法和内部实现可以优化或替换。
-
-不得将某一版 FIR taps、滤波器长度或内部算法写成永久不变的数据契约。
-
-实现替换时，必须保证输出采样位置仍然能够正确追溯到原始音频采样位置。
+FIR 系数、滤波器内部长度及具体算法属于实现细节，不是永久固定的数据契约。
 
 ---
 
-七、ASR 输入流累计采样位置
+七、ASR 输入数据
 
-ASR 输入流必须维护独立于原始音频采样位置的累计采样位置。
+当前语音识别使用 Sherpa-ONNX Streaming Zipformer。
 
-7.1 位置定义
+ASR 输入为预处理后的：
 
-设：
+- 16000 Hz；
+- 单声道；
+- "float[]"；
+- 浮点采样数据。
 
-- "F_ASR"：ASR 输入采样率；
-- "M"：当前提交给识别器的输出样本数量；
-- "A_start"：当前批次首样本位置；
-- "A_end"：当前批次结束位置。
+ASR 输入采样位置属于独立的 ASR 采样空间。
 
-则：
+不得直接把原始音频采样位置当作 ASR 输入采样位置。
 
-"A_end = A_start + M"
+7.1 连续输入规则
 
-ASR 输入采样位置必须能够追溯到所属的原始音频时间段和预处理映射。
+同一连续识别流中，正常提交的 ASR 输入采样必须按顺序推进。
 
-不得将 ASR 输入采样位置直接解释为原始音频采样位置。
+普通 endpoint 结束一个识别片段，不等于重建整个 ASR 输入流。
 
-7.2 累计位置生命周期
+发生音频缺口、识别流重建或来源切换时，必须隔离新旧输入流。
 
-1. 新建连续 ASR 输入流时，累计位置从该流的起点开始。
-2. 正常连续音频输入时，累计位置持续递增。
-3. 普通 ASR endpoint 结束一个识别片段，不自动重置 ASR 输入流累计位置。
-4. 同一连续 ASR 输入流中的后续识别片段继续使用该流的累计位置。
-5. 发生音频缺口并重建 ASR 输入流时，必须建立新的时间段和新的 ASR 输入流累计位置。
-6. 新流的位置重置不得与旧流的位置混淆。
-7. 预处理器输出位置重置后，必须通过新的 "timelineSegmentId" 和流身份隔离新旧位置。
-
-7.3 缺口和拒绝输入
-
-ASR 输入队列拒绝音频、丢失音频或取消音频批次时，必须记录受影响的输入样本位置范围。
-
-发生缺口后，不得继续把后续音频当作原连续 ASR 输入流的一部分。
-
-必须根据识别引擎能力结束或重建识别流。
-
-缺口前已经生成的有效英文字幕必须保留。
+缺口前已经产生的有效英文字幕必须保留。
 
 ---
 
-八、SpeechResult 原始识别结果
+八、原始识别结果 SpeechResult
 
-"SpeechResult" 是语音识别引擎直接输出的原始识别结果。
+"SpeechResult" 是识别引擎直接输出的识别结果。
 
-它只保存识别引擎能够提供的信息，不负责生成或推断绝对字幕时间。
+它保存原始识别文本和识别引擎提供的时间信息，不负责生成最终字幕时间范围。
 
-8.1 字段
+8.1 实际字段
 
 字段| 类型| 含义
-sessionId| String| 播放会话标识
-generation| long| 会话代次
-timelineSegmentId| String 或 null| 所属连续音频时间段
-segmentId| String| 连续 ASR 识别片段标识
-revision| long| 当前识别片段内的文本修订版本
-text| String| 当前英文识别文本
-stability| Stability| 识别文本稳定状态
-isFinal| boolean| 是否为最终识别结果
-captureArrivalTimeUs| long| 音频采集到达时间
-asrSegmentStartTimeSeconds| float| ASR 识别片段在同一 ASR 输入流中的累计起点
-tokens| String[]| 原始识别 token
-tokenTimestampsSeconds| float[]| 原始 token 时间戳，单位秒
-tokenTimestampOrigin| TokenTimestampOrigin| 原始 token 时间戳来源
-tokenTimestampValidity| TokenTimestampValidity| 原始 token 时间戳有效性
+"sessionId"| String| 会话标识
+"generation"| long| 会话代次
+"timelineSegmentId"| String| 连续音频时间段，可为 null
+"segmentId"| String| ASR 识别片段标识
+"revision"| long| 当前片段文本修订版本
+"text"| String| 英文识别文本
+"stability"| Stability| 识别稳定状态
+"isFinal"| boolean| 是否最终结果
+"captureArrivalTimeUs"| long| 音频采集到达时间
+"timestampUs"| long| 兼容旧字段的时间别名
+"asrSegmentStartTimeSeconds"| float| ASR 片段在输入流中的起点
+"tokens"| String[]| 原始识别 token
+"tokenTimestampsSeconds"| float[]| 原始 token 时间戳
+"tokenTimestampOrigin"| TokenTimestampOrigin| token 时间戳来源
+"tokenTimestampValidity"| TokenTimestampValidity| token 时间戳有效状态
 
-兼容旧代码的 "timestampUs" 如果存在，只能作为 "captureArrivalTimeUs" 的兼容别名，不得改变其时间语义。新代码应使用 "captureArrivalTimeUs"。
+"timestampUs" 是兼容字段，语义与 "captureArrivalTimeUs" 相同。
 
-"sourceId" 不属于当前 "SpeechResult" 原始数据字段；时间轴增强层需要时，必须从对应音频来源上下文取得，不得假装它由识别引擎原始结果提供。
+新代码应使用 "captureArrivalTimeUs"。
+
+"sourceId" 不属于当前 "SpeechResult" 的原始字段。时间轴处理层需要来源信息时，从对应音频上下文取得。
 
 8.2 Stability
 
 允许的状态：
 
-- "PARTIAL"：临时识别结果；
-- "STABLE"：已经确认稳定的识别结果；
-- "FINAL"：最终识别结果。
+- "PARTIAL"
+- "STABLE"
+- "FINAL"
 
-"isFinal" 必须与 "stability == FINAL" 保持一致。
+"isFinal" 必须与 "stability == FINAL" 一致。
 
-如果识别引擎不能可靠确认稳定状态，应继续使用 "PARTIAL"，直到产生 "FINAL"。
+识别结果的文本修订版本属于 "segmentId"，不得与字幕记录的 "subtitleVersion" 混用。
 
-8.3 revision 规则
+8.3 revision
 
-每个 "segmentId" 独立维护 revision。
+每个 "segmentId" 独立维护 "revision"。
 
-规则：
+- 第一次产生有效文本时从 1 开始。
+- 英文文本实际变化时增加。
+- 只有状态变化时不增加。
+- 文本和状态均未变化时不产生无意义更新。
+- 最终结果即使文本与上一次相同，也必须能够表达最终状态。
+- 新识别片段使用新的 "segmentId"。
 
-1. 第一次产生非空识别文本时，revision 从 1 开始。
-2. 英文文本真正发生变化时，revision 增加 1。
-3. 只有识别状态变化时，revision 不增加。
-4. 文本和状态均未变化时，不产生无意义更新。
-5. 即使 FINAL 与最后一次 PARTIAL 或 STABLE 文本相同，也必须发出 FINAL。
-6. FINAL 文本相同时，保留当前 revision，不额外增加。
-7. 新识别片段使用新的 "segmentId"，revision 重新从 1 开始。
-8. 不同识别片段不得共用 revision 计数器。
+8.4 ASR 片段起点
 
-8.4 asrSegmentStartTimeSeconds
+"asrSegmentStartTimeSeconds" 单位为秒。
 
-该字段表示识别片段在同一 ASR 输入流中的累计起点，单位为秒。
+未知值：
 
-它不是：
+"-1.0f"
 
-- elapsedRealtime；
+合法值：
+
+- "-1.0f"：未知；
+- 大于或等于 "0.0f"：有效的 ASR 流内起点。
+
+NaN、无穷大及其他负数均非法。
+
+它不代表：
+
+- "elapsedRealtime"；
 - 音频采集到达时间；
 - 媒体播放时间；
-- 绝对字幕时间；
-- 当前 AudioFrame 的起点。
+- 绝对字幕时间。
 
-统一未知值：
+8.5 Token 时间戳
 
-"UNKNOWN_TIME_SECONDS = -1.0f"
+"tokens" 和 "tokenTimestampsSeconds" 是原始识别引擎数据。
 
-合法值只有两种情况：
+两者必须独立保存。
 
-1. 数值恰好等于 "-1.0f"：表示未知。
-2. 数值大于或等于 "0.0f"：表示有效的 ASR 流内起点。
+"TokenTimestampOrigin"：
 
-以下数值全部非法：
+- "UNKNOWN"
+- "UNAVAILABLE"
+- "SHERPA_SEGMENT_RELATIVE"
 
-- 大于 -1.0f 且小于 0.0f 的负数；
-- 小于 -1.0f 的数值；
-- NaN；
-- 正无穷；
-- 负无穷。
+"TokenTimestampValidity"：
 
-不得把未知值当作零秒。
+- "UNAVAILABLE"
+- "VALID"
+- "MISSING"
+- "COUNT_MISMATCH"
+- "INVALID"
 
-起点未知不得导致有效英文识别文本失效或被丢弃。
+有效时间戳必须：
 
-其他 ASR 引擎无法提供具有明确语义的片段起点时，必须使用 "UNKNOWN_TIME_SECONDS"。
+- 数值有限；
+- 不小于零；
+- 按非递减顺序排列；
+- 与 token 数量一致。
 
-8.5 Sherpa v1.12.40 时间语义
+Token 数据无效不得使有效英文识别文本失效。
 
-对于当前 Sherpa-ONNX v1.12.40 English Streaming Zipformer 配置：
+8.6 Sherpa 时间语义
 
-- "asrSegmentStartTimeSeconds" 来源于 "OnlineRecognizerResult.startTime"。
-- 它表示当前识别片段在同一 ASR 输入流中的累计相对起点。
-- "tokenTimestampsSeconds" 表示当前识别片段内部的 token 相对时间。
-- endpoint 结束识别片段，不等于重建 ASR 输入流。
-- 在同一连续 ASR 输入流中，endpoint 后的新识别片段仍可使用该流的累计时间语义。
+当前 Sherpa-ONNX 实现中：
 
-只有在确认两者属于同一 ASR 流、同一识别片段且时间语义有效时，才允许计算：
+- "asrSegmentStartTimeSeconds" 来自识别结果的 "startTime"；
+- "tokenTimestampsSeconds" 是当前识别片段内部的相对时间；
+- 两者均以秒为单位；
+- 两者均不是媒体绝对时间。
 
-"ASR 流内 token 时间 = asrSegmentStartTimeSeconds + tokenTimestampsSeconds[i]"
+只有在来源、片段和时间语义一致时，才能计算：
 
-计算结果仍然属于 ASR 流内相对时间，不是 elapsedRealtime，也不是媒体播放时间或绝对字幕时间。
+"asrSegmentStartTimeSeconds + tokenTimestampsSeconds[i]"
 
-不得将这一结果直接用于绝对字幕时间调度。
+结果仍属于 ASR 流内相对时间。
 
-8.6 TokenTimestampOrigin
-
-允许的状态：
-
-- "UNKNOWN"：来源或时间语义未知；
-- "UNAVAILABLE"：识别引擎没有提供可用 token 时间戳；
-- "SHERPA_SEGMENT_RELATIVE"：Sherpa 提供的识别片段相对时间戳。
-
-Origin 只表示来源和时间语义，不代表时间戳数组本身有效。
-
-8.7 TokenTimestampValidity
-
-允许的状态：
-
-- "UNAVAILABLE"：没有可用 token 数据；
-- "VALID"：token 与时间戳数量一致，且数值和顺序有效；
-- "MISSING"：存在 token，但没有对应时间戳；
-- "COUNT_MISMATCH"：token 与时间戳数量不一致；
-- "INVALID"：时间戳包含非法数值或顺序异常。
-
-原始 token 时间戳必须满足：
-
-1. 所有时间戳均为有限数值。
-2. 所有时间戳均大于或等于 0。
-3. 时间戳必须按非递减顺序排列。
-4. 当状态为 "VALID" 时，token 数量必须与时间戳数量一致。
-
-Origin 和 Validity 必须分别管理。
-
-来源已知不代表时间戳有效；时间戳有效也不代表其绝对时间锚点已经验证。
-
-8.8 SpeechResult 校验
-
-必须满足：
-
-- "sessionId" 不为空；
-- "generation" 不小于 0；
-- "timelineSegmentId" 可以为 null，但不得为空字符串；
-- "segmentId" 不为空；
-- "revision" 大于或等于 1；
-- "text" 不得为 null 或空白文本；
-- "stability" 不得为 null；
-- "captureArrivalTimeUs" 不得小于 "UNKNOWN_TIME_US"；
-- "isFinal" 与 "stability" 一致；
-- "asrSegmentStartTimeSeconds" 遵守第 8.4 节严格合法值规则；
-- token 和时间戳数组必须防御性复制；
-- token 时间戳校验失败不得使有效英文文本失效。
-
-时间信息和 token 信息属于辅助数据，不得成为保存有效英文文本的前置条件。
+不得将其直接视为字幕绝对时间。
 
 ---
 
-九、SpeechTimelineResult 时间轴增强结果
+九、时间轴增强结果 SpeechTimelineResult
 
 "SpeechTimelineResult" 是时间轴处理层生成的增强结果。
 
-它必须保留原始 "SpeechResult"，并独立保存时间轴映射结果。
+它保留原始 "SpeechResult" 的识别信息，并单独保存时间轴处理结果。
 
-不得修改原始识别数据来伪造时间信息。
+不得通过修改原始 "SpeechResult" 来存储时间轴推算结果。
 
-9.1 字段
+9.1 实际字段
 
-字段| 来源| 含义
-sessionId| SpeechResult| 会话标识
-generation| SpeechResult| 会话代次
-timelineSegmentId| SpeechResult| 连续音频时间段
-segmentId| SpeechResult| ASR 识别片段
-revision| SpeechResult| 识别文本修订版本
-sourceId| 音频来源上下文| 音频来源标识
-text| SpeechResult| 原始识别文本
-stability| SpeechResult| 原始识别状态
-isFinal| SpeechResult| 是否最终结果
-captureArrivalTimeUs| SpeechResult| 原始采集到达时间
-asrSegmentStartTimeSeconds| SpeechResult| 原始 ASR 片段起点
-tokens| SpeechResult| 原始 token
-tokenTimestampsSeconds| SpeechResult| 原始 token 时间戳
-tokenTimestampOrigin| SpeechResult| 原始时间戳来源
-tokenTimestampValidity| SpeechResult| 原始时间戳有效性
-tokenTimestampAnchorStatus| 时间轴处理层| token 时间锚点验证状态
-startTimeUs| 时间轴处理层| 字幕时间范围起点
-endTimeUs| 时间轴处理层| 字幕时间范围终点
-timeQuality| 时间轴处理层| 整体字幕时间范围质量
+字段| 类型| 含义
+"sessionId"| String| 原始会话标识
+"generation"| long| 原始会话代次
+"timelineSegmentId"| String| 原始时间段标识
+"segmentId"| String| 原始识别片段标识
+"revision"| long| 原始识别修订版本
+"sourceId"| String| 音频来源
+"text"| String| 原始识别文本
+"stability"| Stability| 原始识别状态
+"isFinal"| boolean| 是否最终识别结果
+"captureArrivalTimeUs"| long| 原始采集到达时间
+"asrSegmentStartTimeSeconds"| float| 原始 ASR 片段起点
+"startTimeUs"| long| 时间轴处理后的起点
+"endTimeUs"| long| 时间轴处理后的终点
+"timeQuality"| TimeQuality| 时间范围质量
+"tokens"| String[]| 原始 token 副本
+"tokenTimestampsSeconds"| float[]| 原始 token 时间戳副本
+"tokenTimestampOrigin"| TokenTimestampOrigin| 原始时间戳来源
+"tokenTimestampValidity"| TokenTimestampValidity| 原始时间戳有效状态
+"tokenTimestampAnchorStatus"| TokenTimestampAnchorStatus| 时间戳锚点验证状态
 
-9.2 原始字段保留
+9.2 TimeQuality
 
-以下数据必须从 "SpeechResult" 原样保留：
+允许的状态：
 
-- 会话身份；
-- 会话代次；
-- 音频时间段身份；
-- 识别片段身份；
-- revision；
-- 英文文本；
-- 识别状态；
-- 最终状态；
-- 采集到达时间；
+- "HARDWARE_ANCHORED"
+- "MONOTONIC_ESTIMATED"
+- "SAMPLE_RELATIVE"
+- "TOKEN_UNVERIFIED"
+- "DISCONTINUOUS"
+- "INVALID"
+
+时间质量描述字幕时间范围的可靠程度。
+
+不得仅凭存在 token 时间戳就将时间标记为硬件锚定。
+
+9.3 TokenTimestampAnchorStatus
+
+允许的状态：
+
+- "VERIFIED"
+- "UNVERIFIED"
+- "UNAVAILABLE"
+
+原始 token 时间戳有效，不等于已经完成与音频时间轴的锚点验证。
+
+9.4 当前映射约束
+
+时间轴处理层使用：
+
+- 音频时间锚点；
+- 预处理采样映射；
 - ASR 片段起点；
-- 原始 token；
-- 原始 token 时间戳；
-- token 来源；
-- token 有效性。
+- token 时间戳；
+- 当前连续时间段身份。
 
-"asrSegmentStartTimeSeconds" 不得重新推算或改写。
+当前实现将 Sherpa token 时间映射回原始采样位置，再尝试映射到 "elapsedRealtime"。
 
-原始 token 时间戳不得被映射后的时间覆盖。
+必须保留以下区别：
 
-9.3 时间轴增强字段
+1. 原始 token 时间戳；
+2. ASR 流内相对时间；
+3. 原始音频采样位置；
+4. 单调时钟时间；
+5. 最终字幕时间范围。
 
-"sourceId" 来自对应音频来源上下文，不属于 "SpeechResult" 原始字段。
+当前 token 时间映射不能因为数值换算成功就自动视为已验证的绝对字幕时间。
 
-"startTimeUs" 和 "endTimeUs" 是时间轴处理层生成的字幕时间范围，不属于 "SpeechResult" 原始字段。
+9.5 时间未知时的处理
 
-时间轴增强失败时，必须明确标记未知或无效时间，不得伪造时间。
+当时间轴信息不可用时：
 
-9.4 TimeQuality
+- 保留原始英文文本；
+- 保留识别状态；
+- 保留原始 token 数据；
+- "startTimeUs" 或 "endTimeUs" 使用 "-1L"；
+- 记录对应时间质量；
+- 不得伪造字幕时间。
 
-允许的状态：
-
-- "HARDWARE_ANCHORED"：基于已经验证的硬件音频时间锚点；
-- "MONOTONIC_ESTIMATED"：基于 elapsedRealtime 和采样位置估算；
-- "SAMPLE_RELATIVE"：只有采样位置，尚无可靠绝对时间；
-- "TOKEN_UNVERIFIED"：token 时间戳起点或映射关系尚未验证；
-- "DISCONTINUOUS"：对应音频时间段存在不连续情况；
-- "INVALID"：时间信息不可使用。
-
-时间质量不得替代英文识别状态。
-
-时间质量无效时，仍必须保留有效英文文本。
-
-9.5 TokenTimestampAnchorStatus
-
-该状态只属于 "SpeechTimelineResult"，不属于原始 "SpeechResult"。
-
-允许的状态：
-
-- "VERIFIED"：token 时间戳与对应音频采样位置或时间锚点之间的关系已经通过源码核实和必要测试验证；
-- "UNVERIFIED"：时间戳存在，但对应关系尚未完成验证；
-- "UNAVAILABLE"：没有可用时间戳或无法建立对应关系。
-
-必须满足：
-
-- Origin 表示来源和时间语义；
-- Validity 表示原始数组的数据有效性；
-- AnchorStatus 表示时间轴增强阶段的锚点验证状态。
-
-三者不能互相替代。
-
-仅有源码语义依据，不足以将端到端时间映射标记为 "VERIFIED"。
-
-9.6 时间范围校验
-
-"startTimeUs" 和 "endTimeUs" 使用微秒。
-
-未知值统一为 "UNKNOWN_TIME_US"。
-
-如果两者均有效，则：
-
-"endTimeUs >= startTimeUs"
-
-不得产生结束时间早于开始时间的有效时间范围。
-
-时间范围未知或无效不得导致有效英文识别文本被丢弃。
+时间映射失败不得丢弃有效英文识别结果。
 
 ---
 
 十、字幕记录 SubtitleRecord
 
-字幕记录是系统保存字幕内容的可靠数据来源。
+"SubtitleRecord" 是字幕持久化层的核心记录。
 
-字幕记录与显示调度队列分离。
+它将英文原文和中文译文分开保存，并分别维护状态。
 
-字幕记录不得依赖显示队列存在。
-
-10.1 字段
+10.1 实际字段
 
 字段| 类型| 含义
-subtitleId| String| 字幕记录唯一标识
-sessionId| String| 所属播放会话
-generation| long| 会话代次
-sourceId| String 或 null| 音频来源
-startTimeUs| long| 字幕时间范围起点
-endTimeUs| long| 字幕时间范围终点
-englishText| String| 英文字幕文本
-chineseText| String 或 null| 中文字幕文本
-englishStatus| EnglishStatus| 英文处理状态
-chineseStatus| ChineseStatus| 中文翻译状态
-subtitleVersion| long| 英文文本修订版本
-createdAt| long| 记录创建时间
-updatedAt| long| 记录更新时间
-
-"createdAt" 和 "updatedAt" 使用系统墙上时钟的毫秒时间，仅用于记录管理和诊断，不得作为音频时间轴或字幕播放时间。
+"subtitleId"| String| 字幕记录唯一标识
+"sessionId"| String| 会话标识
+"generation"| long| 会话代次
+"sourceId"| String| 来源标识
+"startTimeUs"| long| 字幕起点
+"endTimeUs"| long| 字幕终点
+"englishText"| String| 英文原文
+"chineseText"| String| 中文译文
+"englishStatus"| EnglishStatus| 英文状态
+"chineseStatus"| ChineseStatus| 中文状态
+"subtitleVersion"| long| 英文文本版本
+"createdAt"| long| 创建时间
+"updatedAt"| long| 更新时间
 
 10.2 EnglishStatus
 
 允许的状态：
 
-- "EMPTY"：尚无有效英文文本；
-- "PARTIAL"：临时英文文本；
-- "STABLE"：稳定英文文本；
-- "FINAL"：最终英文文本；
-- "ERROR"：英文识别发生错误。
-
-有效英文文本一旦达到保存条件，就必须独立保存。
+- "EMPTY"
+- "PARTIAL"
+- "STABLE"
+- "FINAL"
+- "ERROR"
 
 10.3 ChineseStatus
 
 允许的状态：
 
-- "NOT_REQUESTED"：尚未请求翻译；
-- "QUEUED"：等待翻译；
-- "TRANSLATING"：正在翻译；
-- "SUCCESS"：翻译成功；
-- "FAILED"：翻译失败；
-- "CANCELLED"：翻译取消。
+- "NOT_REQUESTED"
+- "QUEUED"
+- "TRANSLATING"
+- "SUCCESS"
+- "FAILED"
+- "CANCELLED"
 
-中文状态与英文状态独立管理。
+英文状态与中文状态独立。
 
-中文翻译失败不得修改英文识别状态。
+中文翻译失败不得把有效英文字幕改成无效数据。
 
-10.4 subtitleVersion 规则
+10.4 subtitleVersion
 
-"subtitleVersion" 标识同一字幕记录当前英文文本版本。
+新建字幕记录时：
 
-规则：
+"subtitleVersion = 1"
 
-1. 新建字幕记录时，版本从 1 开始。
-2. 英文文本实际变化时，版本增加 1。
-3. 仅英文状态变化而文本不变时，版本不增加。
-4. 文本和状态均不变时，不产生无意义更新。
-5. 英文文本发生变化时，旧中文翻译必须失效。
-6. 旧版本翻译不得应用到新版本。
-7. 版本不得在不同 "subtitleId" 之间共用。
+只有英文文本实际变化时才增加版本。
 
-10.5 时间范围规则
+状态单独变化时不增加版本。
 
-"startTimeUs" 和 "endTimeUs" 使用微秒。
+英文文本发生变化时：
 
-未知值为 "UNKNOWN_TIME_US"。
+- 增加 "subtitleVersion"；
+- 清除旧中文译文；
+- 将中文状态重置为 "NOT_REQUESTED"。
 
-如果起止时间均有效，则结束时间不得早于开始时间。
+英文文本未变化时，状态更新不得无故清除已有中文译文。
 
-时间范围未知时，仍必须允许保存有效英文字幕。
+10.5 时间范围
 
-10.6 字幕记录与显示调度分离
+"startTimeUs" 和 "endTimeUs" 单位为微秒。
 
-字幕记录必须能够独立存在。
+未知值为 "-1L"。
 
-以下操作不得删除字幕记录：
+合法时间范围必须满足：
 
-- 关闭字幕显示；
-- 清空显示调度队列；
-- 显示服务重启；
-- 显示窗口隐藏；
-- 时间轴暂时不可用；
-- 中文翻译失败。
+- 未知值不得小于 "-1L"；
+- 两个时间均有效时，终点不得早于起点；
+- 时间未知不得阻止有效英文文本保存。
 
-显示调度必须能够根据仍然有效的字幕记录重新建立。
+10.6 记录时间
 
----
+"createdAt" 和 "updatedAt" 使用毫秒时间值。
 
-十一、翻译任务和结果关联
+它们用于记录数据创建和更新，不得与字幕播放时间混用。
 
-翻译任务必须与对应的字幕记录和英文文本版本绑定。
+10.7 字幕来源
 
-11.1 TranslationTask
+当前 "SubtitleRecord" 保存 "sourceId"，但不直接保存 ASR 的 "segmentId" 和 "revision"。
 
-统一逻辑字段：
-
-字段| 类型| 含义
-taskId| String| 翻译任务唯一标识
-sessionId| String| 所属播放会话
-generation| long| 会话代次
-subtitleId| String| 对应字幕记录
-subtitleVersion| long| 提交翻译时的英文文本版本
-sourceText| String| 提交翻译的英文文本
-sourceLanguage| String| 源语言
-targetLanguage| String| 目标语言
-
-翻译任务必须保存提交时的文本版本。
-
-不得只依赖字幕 ID 判断翻译结果是否有效。
-
-11.2 TranslationResult
-
-统一逻辑字段：
-
-字段| 类型| 含义
-taskId| String| 对应翻译任务
-sessionId| String| 所属播放会话
-generation| long| 会话代次
-subtitleId| String| 对应字幕记录
-subtitleVersion| long| 对应英文文本版本
-translatedText| String 或 null| 中文字幕结果
-status| ChineseStatus| 翻译状态
-errorCode| String 或 null| 错误标识
-completedAt| long| 翻译完成时间
-
-"completedAt" 使用系统墙上时钟毫秒时间，仅用于诊断，不作为字幕时间。
-
-11.3 翻译结果有效性
-
-翻译结果返回时必须同时检查：
-
-- "sessionId"；
-- "generation"；
-- "taskId"；
-- "subtitleId"；
-- "subtitleVersion"。
-
-任一身份或版本不匹配，翻译结果不得应用到字幕记录。
-
-英文文本发生变化后，旧版本翻译结果必须被拒绝。
-
-翻译失败、超时、取消或异常，不得删除、覆盖或阻塞英文字幕。
-
-翻译任务的数据结构可以随内部实现优化，但不得破坏上述身份和版本关联规则。
+不得将识别片段身份强行当作字幕记录身份。
 
 ---
 
-十二、时间映射与字幕时间的边界
+十一、翻译任务 TranslationCoordinator
 
-12.1 原始时间和映射时间分离
+"TranslationCoordinator" 负责字幕翻译任务的提交、调度、取消和结果回写。
 
-原始 ASR 时间戳、ASR 流内相对时间、采样位置和 elapsedRealtime 时间属于不同数据。
+翻译任务不是字幕记录本身。
 
-任何时间转换都必须产生独立的映射结果。
+11.1 翻译语言
 
-不得覆盖：
+当前协调器使用：
 
-- 原始 token 时间戳；
-- 原始 ASR 片段起点；
-- 原始采样位置；
-- 原始音频采集到达时间。
+参数| 值
+源语言| "en"
+目标语言| "zh-Hans"
 
-12.2 时间映射失败
+11.2 Engine 接口
 
-时间映射失败时：
+当前翻译引擎抽象接口的核心调用为：
 
-1. 保留有效英文识别结果；
-2. 保留字幕记录；
-3. 明确标记时间不可用或质量不足；
-4. 不得伪造起止时间；
-5. 不得把未知时间当作零；
-6. 不得将时间轴故障归因于英文识别失败。
+"translate(sourceText, sourceLanguage, targetLanguage)"
 
-12.3 音频不连续
+并提供：
 
-发生音频缺口时：
+- "cancel()"
+- "close()"
 
-- 原时间段结束；
-- 新音频建立新的 "timelineSegmentId"；
-- 旧时间锚点不得跨越缺口使用；
-- 预处理映射必须重新建立；
-- ASR 输入流按新的连续时间段重建；
-- 缺口之前已经生成的有效字幕记录必须保留。
+引擎负责翻译推理，不负责字幕记录、字幕持久化和字幕显示。
+
+11.3 任务关联字段
+
+一项翻译任务至少绑定：
+
+字段| 含义
+"taskId"| 翻译任务身份
+"sessionId"| 所属会话
+"generation"| 所属代次
+"subtitleId"| 所属字幕记录
+"subtitleVersion"| 对应英文版本
+"sourceText"| 本次翻译使用的英文原文
+"sourceLanguage"| 源语言
+"targetLanguage"| 目标语言
+
+11.4 任务提交条件
+
+当前协调器只接受：
+
+- 英文状态为 "STABLE"；
+- 或英文状态为 "FINAL"。
+
+不对 "PARTIAL" 英文文本提交正式翻译任务。
+
+已经成功翻译的相同字幕版本不重复提交。
+
+任务必须匹配当前活动会话和代次。
+
+11.5 队列规则
+
+当前协调器使用单工作线程的 "ThreadPoolExecutor"。
+
+等待队列容量：
+
+"MAX_PENDING_TASKS = 2"
+
+队列满时，任务提交会被拒绝，并按失败状态处理。
+
+不得将任务队列描述为无限容量。
+
+11.6 任务状态
+
+任务提交和执行期间，字幕中文状态按实际阶段更新：
+
+- "QUEUED"
+- "TRANSLATING"
+- "SUCCESS"
+- "FAILED"
+- "CANCELLED"
+
+11.7 结果有效性
+
+翻译结果回写前必须匹配：
+
+- "sessionId"
+- "generation"
+- "subtitleId"
+- "subtitleVersion"
+
+当前字幕记录版本不匹配时，旧翻译结果不得覆盖记录。
+
+翻译结果为空或引擎异常时，不得伪造成功状态。
+
+11.8 取消和关闭
+
+取消任务必须阻止无效结果回写。
+
+关闭协调器时必须：
+
+1. 停止接受新任务；
+2. 处理已提交任务；
+3. 等待翻译工作线程结束；
+4. 关闭翻译引擎；
+5. 释放引擎持有的模型使用租约。
+
+字幕数据库必须在协调器完成关闭之前保持可用。
 
 ---
 
-十三、数据契约变更管理
+十二、VoxNexus 离线翻译模型
 
-以下内容属于核心数据契约：
+LiveSub 使用 VoxNexus 的本地 GGUF 翻译模型。
 
-- 全局身份体系及身份之间的关系；
-- AudioFrame 原始音频语义；
-- 采样位置及采样帧单位；
-- elapsedRealtime 时间基准；
-- 时间锚点身份和质量；
-- 预处理采样映射的输入输出边界；
-- ASR 输入流累计位置生命周期；
-- SpeechResult 原始识别字段；
-- ASR 片段起点和未知值规则；
-- token 原始时间戳语义；
-- SpeechTimelineResult 原始字段与增强字段的边界；
-- SubtitleRecord 字段和版本规则；
-- 翻译任务与字幕版本的关联规则；
-- 英文字幕独立保存和故障隔离所需的数据关系。
+VoxNexus-TV-Translator 是独立维护的翻译项目。LiveSub 复用其 C++ 推理技术和 JNI 调用方式，但不要求最终用户额外安装 VoxNexus APK。
 
-改变上述契约前，必须说明：
+12.1 模型文件
 
-1. 原契约是什么；
-2. 为什么必须修改；
-3. 实际遇到的问题；
-4. 新契约是什么；
-5. 影响哪些数据结构和模块；
-6. 是否破坏已有数据兼容性；
-7. 是否需要迁移旧数据；
-8. 是否影响目标 Android 9、ARM32 和 2GB RAM 设备；
-9. 如何验证新契约；
-10. 如何保证英文字幕不会因时间轴或翻译故障丢失。
+模型名称：
 
-不得为了适配某个当前实现而随意修改核心数据契约。
+"VoxNexus-MT-0.6B-Q4_0.gguf"
+
+模型版本：
+
+"1.0"
+
+官方模型大小约：
+
+"362.85 MB"
+
+官方 SHA-256：
+
+"8e5bb02399d158d5d4ddf0f9a705115b60d8c2af4f301de43d2bcea7e2b9cd97"
+
+模型下载地址：
+
+"https://github.com/womomo8/VoxNexus-TV-Translator/releases/download/model-v1.0/VoxNexus-MT-0.6B-Q4_0.gguf"
+
+模型文件与 APK 分离。
+
+更新 LiveSub APK 不意味着必须重新下载模型。
+
+12.2 LiveSub 模型路径
+
+当前 LiveSub 模型管理器使用：
+
+"files/models/voxnexus/VoxNexus-MT-0.6B-Q4_0.gguf"
+
+其中 "files" 指应用私有目录。
+
+实际完整路径由 Android "Context.getFilesDir()" 确定。
+
+模型管理器通过 "getModelFile()" 返回规范化文件路径。
+
+不得将 "content://" URI 直接传给 native 引擎。
+
+12.3 模型文件检查
+
+当前模型管理器检查：
+
+- 文件是否存在；
+- 文件是否可读取；
+- 文件长度是否至少包含 GGUF 文件头；
+- 前四个字节是否为 "GGUF"。
+
+GGUF magic 检查只能证明文件具有有效的基本文件头。
+
+它不代表完整模型结构已经验证，也不代表 native 推理一定能够成功加载。
+
+12.4 模型导入与替换
+
+当前模型管理器使用：
+
+- ".importing" 临时文件；
+- ".previous" 备份文件；
+- 有界复制缓冲区；
+- 文件同步；
+- GGUF 文件头检查；
+- rename 切换；
+- 失败时恢复旧模型。
+
+不得把这套流程描述为所有文件系统环境下都绝对原子。
+
+替换失败时应尽可能保留旧模型和备份文件。
+
+12.5 模型使用租约
+
+"VoxNexusModelManager.ModelUseLease" 用于保护正在被 native 引擎使用的模型文件。
+
+模型加载前取得租约。
+
+引擎关闭 native context 后才释放租约。
+
+模型导入和替换必须遵守模型访问锁。
+
+模型文件不能在 native context 仍使用期间被替换。
 
 ---
 
-最终原则：所有核心数据必须具有明确身份、明确来源、明确单位和明确生命周期。未知信息必须明确表示，不得伪造；时间映射和翻译异常不得破坏有效英文字幕。
+十三、VoxNexus JNI 引擎接口
+
+LiveSub 使用自己的 JNI 共享库：
+
+"livesub_voxnexus"
+
+它复用 VoxNexus 的 C++ 推理引擎，不复用独立应用的 Activity 或界面。
+
+13.1 LiveSub JNI 方法
+
+当前 LiveSub 封装的 native 方法为：
+
+方法| Java 返回类型| 含义
+"nativeLoad(String modelPath)"| void| 加载模型并初始化 native context
+"nativeTranslate(String sourceText, String sourceLanguage, String targetLanguage)"| String| 执行翻译并返回译文
+"nativeCancel()"| void| 请求取消当前翻译
+"nativeClose()"| void| 释放 native context
+
+这些是 LiveSub 自身的 JNI 方法签名。
+
+不得将独立 VoxNexus APK 中的 JNI 方法签名直接当作 LiveSub 的 Java 接口。
+
+13.2 引擎上下文
+
+C++ 层使用 VoxNexus native context 管理推理模型。
+
+上下文初始化成功后才能执行翻译。
+
+同一时间不允许重复创建多个互相冲突的全局 native context。
+
+13.3 翻译方向
+
+当前翻译方向为：
+
+- 英文："en"
+- 简体中文："zh-Hans"
+
+独立 VoxNexus 的 native 推理调用使用这两个语言标识。
+
+LiveSub Java 层将语言参数传给自己的 JNI 封装，由封装转交给 native 推理引擎。
+
+13.4 流式回调
+
+VoxNexus native 推理接口支持流式进度回调。
+
+回调内容属于生成过程中的部分译文。
+
+部分译文不等于最终完成结果。
+
+只有 native 翻译调用正常完成并返回最终结果，才能作为正式翻译结果交给协调器保存。
+
+回调内容不得直接绕过 "TranslationCoordinator" 修改字幕记录。
+
+13.5 取消
+
+取消通过 native 取消接口请求。
+
+取消请求与翻译任务的最终结束是两个不同事件。
+
+发出取消请求不代表 native 推理已经结束。
+
+必须等待翻译调用实际退出后，才能安全释放 native context 和模型资源。
+
+13.6 资源释放
+
+native context 关闭前，必须确保没有仍在执行的翻译调用。
+
+"VoxNexusTranslationEngine.close()" 必须在翻译工作结束后调用。
+
+native context 关闭后才能释放模型使用租约。
+
+---
+
+十四、Sherpa-ONNX 英文 ASR 模型
+
+当前英文识别使用：
+
+Sherpa-ONNX Streaming Zipformer English 20M。
+
+模型来源：
+
+"csukuangfj/sherpa-onnx-streaming-zipformer-en-20M-2023-02-17"
+
+14.1 模型目录
+
+当前 LiveSub 模型管理器使用：
+
+"files/models/english-streaming-zipformer/"
+
+下载暂存目录：
+
+"files/models/english-streaming-zipformer.download/"
+
+替换备份目录：
+
+"files/models/english-streaming-zipformer.previous/"
+
+14.2 必须具备的四个文件
+
+文件| 用途
+"encoder-epoch-99-avg-1.int8.onnx"| Encoder
+"decoder-epoch-99-avg-1.onnx"| Decoder
+"joiner-epoch-99-avg-1.int8.onnx"| Joiner
+"tokens.txt"| Token 词表
+
+四个文件缺一不可。
+
+14.3 文件校验
+
+当前管理器对三个 ONNX 文件执行 SHA-256 检查。
+
+文件| SHA-256
+"encoder-epoch-99-avg-1.int8.onnx"| "3810755ce7c3ab26b42a8bcf39d191308fa27fb0f53358823ba46141d03b7eb3"
+"decoder-epoch-99-avg-1.onnx"| "45a7f940ecfb53d89fa270ad11b88b961e53a317203eb24b1c8e95ed208b0f30"
+"joiner-epoch-99-avg-1.int8.onnx"| "e085d73b593cf9b0707f370dbd656d58327d3fe36d80d849202ef81df02cb01e"
+
+"tokens.txt" 执行结构检查：
+
+- 文件存在且可读取；
+- 至少 500 行；
+- 第一行为 "<blk> 0"；
+- 最后一行为 "#1 501"。
+
+模型目录校验必须覆盖四个文件。
+
+14.4 模型配置
+
+当前识别配置：
+
+配置项| 值
+模型类型| "zipformer"
+Provider| "cpu"
+模型线程数| 1
+输入采样率| 16000 Hz
+Feature Dim| 80
+Dither| 0.0
+Endpoint| 启用
+Decoding Method| "greedy_search"
+
+当前 Sherpa-ONNX 版本为：
+
+"1.12.40"
+
+14.5 模型租约
+
+ASR 模型管理器使用 "ModelUseLease"。
+
+启动 ASR 前必须校验完整模型目录并取得有效租约。
+
+模型下载或导入期间不得替换正在使用的模型目录。
+
+ASR 引擎关闭后才释放租约。
+
+---
+
+十五、播放器输入的数据边界
+
+播放器接入是系统统一数据体系的后续输入能力。
+
+本节定义跨模块逻辑契约，不表示测试版已经存在全部对应 Java 类或接口。
+
+播放器输入必须进入统一字幕处理体系，不得建立一套与系统音频字幕完全分离的字幕数据模型。
+
+15.1 播放器音频
+
+播放器提供音频时，输入最终必须能够转换为统一音频帧语义。
+
+逻辑输入至少需要表达：
+
+- 播放会话；
+- 来源身份；
+- 音频格式；
+- PCM 数据；
+- 采样位置；
+- 连续时间段；
+- 不连续状态。
+
+进入统一音频处理层后，遵循 "AudioFrame" 和 "ProcessedAudio" 的数据约定。
+
+15.2 播放器已有字幕
+
+播放器能够提供已有字幕时，字幕文本可以直接进入字幕记录和翻译流程。
+
+已有字幕不经过 ASR。
+
+逻辑输入至少需要表达：
+
+- 会话身份；
+- 来源身份；
+- 英文原文；
+- 字幕时间范围；
+- 字幕状态；
+- 字幕来源版本或更新标识。
+
+已有字幕必须进入统一 "SubtitleRecord" 体系。
+
+不得把播放器已有字幕伪装成 "SpeechResult"。
+
+15.3 播放状态与媒体时间
+
+播放器需要能够传递以下状态：
+
+- 播放；
+- 暂停；
+- 恢复；
+- seek；
+- stop；
+- end；
+- 媒体切换。
+
+播放器媒体时间与 Android "elapsedRealtime" 必须分开保存。
+
+播放器媒体时间不能直接冒充音频采集时间。
+
+15.4 来源选择
+
+播放器同时提供音频和字幕时，输入来源由播放器能力和用户设置决定。
+
+不得强制认定播放器字幕永远优先，也不得强制所有字幕都必须经过 ASR。
+
+15.5 时间轴隔离
+
+发生 seek、媒体切换或播放时间轴重建时，必须隔离旧时间轴的数据。
+
+旧字幕、旧翻译任务和旧播放状态不得污染新媒体会话。
+
+播放器输入和系统音频输入最终必须遵循相同的字幕记录、版本校验和翻译结果有效性规则。
+
+---
+
+十六、数据状态与故障隔离
+
+16.1 英文与中文分离
+
+英文识别和中文翻译是两个独立阶段。
+
+英文识别结果必须能够独立保存。
+
+中文翻译失败不得删除英文文本。
+
+16.2 时间信息与文本分离
+
+时间轴映射失败时，仍然可以保存有效英文文本。
+
+Token 时间戳缺失时，仍然可以保存有效英文文本。
+
+不得把时间戳完整性作为保存英文识别文本的前置条件。
+
+16.3 翻译与字幕记录分离
+
+翻译失败、取消或超时，只能影响对应翻译任务及中文状态。
+
+不得破坏英文文本、英文状态或其他字幕记录。
+
+16.4 模型与任务分离
+
+模型加载失败时不得创建可用的翻译任务。
+
+模型替换必须等待模型使用租约释放。
+
+模型导入失败不得主动删除唯一可用的旧模型。
+
+16.5 取消与资源释放分离
+
+取消请求不等于任务已经结束。
+
+必须确认工作线程退出后才能释放其仍在使用的 native 资源。
+
+---
+
+十七、数据契约变更规则
+
+修改已有数据契约时，必须检查：
+
+1. 实际源码中的字段和类型；
+2. 数据创建位置；
+3. 数据传递路径；
+4. 数据消费位置；
+5. 持久化结构；
+6. 时间单位；
+7. 未知值语义；
+8. 异步任务关联；
+9. 模型资源路径；
+10. JNI 调用边界。
+
+变更必须说明：
+
+- 变更原因；
+- 影响模块；
+- 与已有数据的兼容关系；
+- 是否需要数据迁移；
+- 验证方式。
+
+不得为了让文档表面一致而篡改实际接口语义。
+
+不得把临时实现参数、开发进度、构建次数或测试记录写入核心数据契约。
+
+---
+
+十八、最终数据原则
+
+LiveSub AI 的核心数据必须遵循以下原则：
+
+1. 原始音频、预处理音频和 ASR 输入属于不同数据阶段。
+2. 原始采样位置、输出采样位置和 ASR 时间不能混用。
+3. "SpeechResult" 保存原始识别结果。
+4. "SpeechTimelineResult" 保存时间轴增强结果。
+5. "SubtitleRecord" 保存字幕持久化数据。
+6. "subtitleVersion" 只表示英文字幕文本版本。
+7. 翻译任务必须绑定会话、代次、字幕身份和文本版本。
+8. 中文翻译不得破坏英文原文。
+9. VoxNexus 负责本地翻译推理，LiveSub 负责字幕任务和数据管理。
+10. ASR 模型与 VoxNexus 翻译模型是两套独立模型资源。
+11. 模型文件与 APK 分离，模型生命周期由 LiveSub 管理。
+12. 时间未知必须明确表达，不得伪造时间。
+13. 播放器输入最终进入统一字幕记录体系。
+14. 任何异步结果都必须验证所属会话、代次和版本。
+15. 已确认的数据语义不得被后续实现随意改变。
