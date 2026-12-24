@@ -18,6 +18,7 @@ import com.womomo8.livesub.audio.ipc.AudioCaptureClient;
 import com.womomo8.livesub.core.AudioSession;
 import com.womomo8.livesub.core.SessionManager;
 import com.womomo8.livesub.speech.Pcm16AudioPreprocessor;
+import com.womomo8.livesub.speech.SherpaOnnxModelManager;
 import com.womomo8.livesub.speech.SherpaOnnxStreamingEngine;
 import com.womomo8.livesub.speech.SpeechEngine;
 import com.womomo8.livesub.speech.SpeechResult;
@@ -51,8 +52,8 @@ public final class LiveSubAudioService extends Service {
     private static final String CHANNEL_ID = "livesub_audio";
     private static final int NOTIFICATION_ID = 2801;
 
-    private static final String MODEL_DIRECTORY =
-            "models/english-streaming-zipformer";
+    // 保证英文识别运行期间，模型文件不会被下载或导入操作替换。
+    private volatile SherpaOnnxModelManager.ModelUseLease speechModelLease;
 
     private final BoundedAudioFrameQueue frames =
             new BoundedAudioFrameQueue(24);
@@ -413,13 +414,20 @@ public void onResult(SpeechResult result) {
         });
 
         try {
-            File modelDirectory = new File(
-                    getFilesDir(),
-                    MODEL_DIRECTORY
-            );
+            // 先校验四个模型文件，并取得模型使用租约。
+            // 租约必须一直保持到 Sherpa 引擎完全关闭。
+            speechModelLease =
+                    SherpaOnnxModelManager.acquireValidatedModelUse(
+                            getApplicationContext()
+                    );
+
+            File modelDirectory =
+                    SherpaOnnxModelManager.getModelDirectory(
+                            getApplicationContext()
+                    );
 
             Log.i(TAG,
-                    "Loading English model from: "
+                    "Loading validated English model from: "
                             + modelDirectory.getAbsolutePath());
 
             engine.initialize(modelDirectory);
@@ -1085,11 +1093,33 @@ public void onResult(SpeechResult result) {
         SpeechEngine engine = speechEngine;
         speechEngine = null;
 
+        boolean engineClosedSuccessfully = engine == null;
+
         if (engine != null) {
             try {
+                // close() 正常返回时，Sherpa 工作线程已经退出。
                 engine.close();
+                engineClosedSuccessfully = true;
             } catch (Throwable error) {
                 Log.e(TAG, "Unable to close ASR engine", error);
+            }
+        }
+
+        // 只有确认引擎已经关闭，才允许其他操作替换模型。
+        // 如果关闭异常，保留租约，避免潜在的模型文件并发替换。
+        if (engineClosedSuccessfully) {
+            SherpaOnnxModelManager.ModelUseLease lease =
+                    speechModelLease;
+            speechModelLease = null;
+
+            if (lease != null) {
+                try {
+                    lease.close();
+                } catch (Throwable error) {
+                    Log.e(TAG,
+                            "Unable to release English model lease",
+                            error);
+                }
             }
         }
     }
