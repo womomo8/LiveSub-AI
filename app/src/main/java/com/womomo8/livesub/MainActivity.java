@@ -5,8 +5,10 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -19,6 +21,8 @@ public final class MainActivity extends Activity {
     private static final int REQUEST_RECORD_AUDIO = 2810;
 
     private TextView status;
+
+    private boolean waitingForOverlayPermission;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -74,7 +78,54 @@ public final class MainActivity extends Activity {
             return;
         }
 
+        requestOverlayPermissionAndStart();
+    }
+
+    private void requestOverlayPermissionAndStart() {
+        if (Build.VERSION.SDK_INT >= 23
+                && !Settings.canDrawOverlays(this)) {
+
+            waitingForOverlayPermission = true;
+
+            status.setText("状态：需要允许 LiveSub AI 显示悬浮窗");
+
+            try {
+                Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())
+                );
+
+                startActivity(intent);
+
+            } catch (Exception error) {
+                waitingForOverlayPermission = false;
+                status.setText("状态：无法打开悬浮窗权限设置");
+            }
+
+            return;
+        }
+
         startAudioService();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+
+        if (!waitingForOverlayPermission) {
+            return;
+        }
+
+        waitingForOverlayPermission = false;
+
+        if (Build.VERSION.SDK_INT < 23
+                || Settings.canDrawOverlays(this)) {
+
+            requestAndStart();
+
+        } else {
+            status.setText("状态：未获得悬浮窗权限，字幕无法覆盖其他应用");
+        }
     }
 
     private void startAudioService() {
@@ -110,7 +161,7 @@ public final class MainActivity extends Activity {
                     && grantResults[0]
                     == PackageManager.PERMISSION_GRANTED) {
 
-                startAudioService();
+                requestOverlayPermissionAndStart();
 
             } else {
                 status.setText("状态：未获得录音权限");
