@@ -228,99 +228,109 @@ public final class LiveSubAudioService extends Service {
         }
 
         engine.setListener(new SpeechEngine.Listener() {
-            @Override
-            public void onResult(SpeechResult result) {
-                if (result == null) return;
 
-                if (!sessions.isCurrent(
-                        result.sessionId,
-                        result.generation)) {
-                    return;
+@Override
+public void onResult(SpeechResult result) {
+    if (result == null) return;
+
+    if (!sessions.isCurrent(
+            result.sessionId,
+            result.generation)) {
+        return;
+    }
+
+    // Step 1: Persist the accepted English result first.
+    // Timeline processing must never delay English subtitle display.
+    SubtitleRecord record;
+
+    try {
+        record = subtitleRecords.acceptResult(result, null);
+    } catch (Throwable saveError) {
+        Log.e(TAG,
+                "Unable to save accepted English subtitle",
+                saveError);
+        return;
+    }
+
+    if (record == null) {
+        Log.d(TAG,
+                "ASR result rejected by subtitle manager: "
+                        + "segment=" + result.segmentId
+                        + " revision=" + result.revision);
+        return;
+    }
+
+    // Step 2: Display English immediately.
+    // Display failures must not affect ASR or timeline processing.
+    acceptSubtitleForDisplay(record);
+
+    // Step 3: Enrich the record with timeline information independently.
+    SpeechTimelineResult timelineResult = null;
+
+    try {
+        timelineResult =
+                timelineProcessor.processResult(result);
+    } catch (Throwable timelineError) {
+        Log.w(TAG,
+                "Unable to map ASR result to audio timeline; "
+                        + "English subtitle remains visible",
+                timelineError);
+    }
+
+    // Step 4: Persist valid timeline information.
+    // Never invent an end time or substitute capture-arrival time.
+    if (timelineResult != null
+            && timelineResult.startTimeUs
+                    != SpeechTimelineResult.UNKNOWN_TIME_US) {
+
+        try {
+            boolean updatedSuccessfully =
+                    subtitleRecords.updateTimeline(
+                            result.sessionId,
+                            result.generation,
+                            record.subtitleId,
+                            timelineResult.sourceId,
+                            timelineResult.startTimeUs,
+                            timelineResult.endTimeUs
+                    );
+
+            if (updatedSuccessfully) {
+                SubtitleRecord updated =
+                        subtitleRecords.getById(record.subtitleId);
+
+                if (updated != null) {
+                    record = updated;
+                    updateSubtitleDisplay(updated);
                 }
-
-                // Time mapping is auxiliary. A mapping failure must never
-                // prevent the original English result from being stored.
-                SpeechTimelineResult timelineResult = null;
-
-                try {
-                    timelineResult =
-                            timelineProcessor.processResult(result);
-                } catch (Throwable timelineError) {
-                    Log.w(TAG,
-                            "Unable to map ASR result to audio timeline",
-                            timelineError);
-                }
-
-                // Always store the original ASR result first.
-                // Preserve the audio source even when timeline mapping is unavailable.
-                String sourceId = timelineResult == null
-                        ? null
-                        : timelineResult.sourceId;
-
-                SubtitleRecord record =
-                        subtitleRecords.acceptResult(result, sourceId);
-
-                if (record == null) {
-                    Log.d(TAG,
-                            "ASR result rejected by subtitle manager: "
-                                    + "segment=" + result.segmentId
-                                    + " revision=" + result.revision);
-                    return;
-                }
-
-                // The accepted English record is displayed immediately;
-                // timeline enrichment must not delay its first appearance.
-                acceptSubtitleForDisplay(record);
-
-                // Apply a valid start time without inventing an end time.
-                if (timelineResult != null
-                        && timelineResult.startTimeUs
-                                != SpeechTimelineResult.UNKNOWN_TIME_US) {
-
-                    try {
-                        subtitleRecords.updateTimeline(
-                                result.sessionId,
-                                result.generation,
-                                record.subtitleId,
-                                timelineResult.sourceId,
-                                timelineResult.startTimeUs,
-                                timelineResult.endTimeUs
-                        );
-
-                        SubtitleRecord updated =
-                                subtitleRecords.getById(record.subtitleId);
-
-                        if (updated != null) {
-                            record = updated;
-                            updateSubtitleDisplay(updated);
-                        }
-
-                    } catch (RuntimeException timelineSaveError) {
-                        Log.w(TAG,
-                                "Unable to persist subtitle timeline; "
-                                        + "English subtitle is preserved",
-                                timelineSaveError);
-                    }
-                }
-
-                Log.i(TAG,
-                        (result.isFinal
-                                ? "SUBTITLE_FINAL: "
-                                : "SUBTITLE_UPDATE: ")
-                                + "subtitleId=" + record.subtitleId
-                                + " version=" + record.subtitleVersion
-                                + " status=" + record.englishStatus
-                                + " timeline=" + result.timelineSegmentId
-                                + " segment=" + result.segmentId
-                                + " revision=" + result.revision
-                                + " startTimeUs=" + record.startTimeUs
-                                + " endTimeUs=" + record.endTimeUs
-                                + " timeQuality="
-                                + (timelineResult == null
-                                        ? "UNAVAILABLE"
-                                        : timelineResult.timeQuality)
-                                + " text=" + record.englishText);
             }
+
+        } catch (Throwable timelineSaveError) {
+            Log.w(TAG,
+                    "Unable to persist subtitle timeline; "
+                            + "English subtitle is preserved",
+                    timelineSaveError);
+        }
+    }
+
+    Log.i(TAG,
+            (result.isFinal
+                    ? "SUBTITLE_FINAL: "
+                    : "SUBTITLE_UPDATE: ")
+                    + "subtitleId=" + record.subtitleId
+                    + " version=" + record.subtitleVersion
+                    + " status=" + record.englishStatus
+                    + " timeline=" + result.timelineSegmentId
+                    + " segment=" + result.segmentId
+                    + " revision=" + result.revision
+                    + " startTimeUs=" + record.startTimeUs
+                    + " endTimeUs=" + record.endTimeUs
+                    + " timeQuality="
+                    + (timelineResult == null
+                            ? "UNAVAILABLE"
+                            : timelineResult.timeQuality)
+                    + " text=" + record.englishText);
+}
+
 
             @Override
             public void onError(
