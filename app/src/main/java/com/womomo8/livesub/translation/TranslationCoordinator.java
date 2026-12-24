@@ -366,4 +366,421 @@ public final class TranslationCoordinator implements AutoCloseable {
                 task.generation,
                 task.subtitleId,
                 task.subtitleVersion,
-                nul
+                null,
+                SubtitleRecord.ChineseStatus.TRANSLATING
+        );
+
+        if (!started) {
+            removeTask(task);
+            return;
+        }
+
+        notifyRecordUpdated(
+                records.getById(task.subtitleId)
+        );
+
+        try {
+
+            String translatedText = engine.translate(
+                    task.sourceText,
+                    task.sourceLanguage,
+                    task.targetLanguage
+            );
+
+            if (translatedText == null
+                    || translatedText.trim().isEmpty()) {
+                throw new IllegalStateException(
+                        "Translation engine returned empty text"
+                );
+            }
+
+            finishSuccess(task, translatedText.trim());
+
+        } catch (InterruptedException error) {
+
+            Thread.currentThread().interrupt();
+
+            finishCancelled(task);
+
+        } catch (Throwable error) {
+
+            Log.e(TAG,
+                    "Translation failed: taskId="
+                            + task.taskId,
+                    error);
+
+            finishFailed(
+                    task,
+                    error.getMessage() == null
+                            ? error.getClass().getSimpleName()
+                            : error.getMessage()
+            );
+        }
+    }
+
+    private void finishSuccess(
+            TranslationTask task,
+            String translatedText) {
+
+        SubtitleRecord updated = null;
+
+        synchronized (lock) {
+
+            if (!isCurrentTaskLocked(task)) {
+                return;
+            }
+
+            SubtitleRecord current =
+                    records.getById(task.subtitleId);
+
+            if (!matchesTask(current, task)) {
+                tasksBySubtitle.remove(task.subtitleId);
+                return;
+            }
+
+            boolean saved = records.applyTranslationResult(
+                    task.sessionId,
+                    task.generation,
+                    task.subtitleId,
+                    task.subtitleVersion,
+                    translatedText,
+                    SubtitleRecord.ChineseStatus.SUCCESS
+            );
+
+            tasksBySubtitle.remove(task.subtitleId);
+
+            if (saved) {
+                updated = records.getById(task.subtitleId);
+            }
+        }
+
+        notifyRecordUpdated(updated);
+
+        Log.i(TAG,
+                "Translation completed: taskId="
+                        + task.taskId
+                        + " subtitleId="
+                        + task.subtitleId
+                        + " version="
+                        + task.subtitleVersion);
+    }
+
+    private void finishFailed(
+            TranslationTask task,
+            String errorMessage) {
+
+        SubtitleRecord updated = null;
+        boolean accepted = false;
+
+        synchronized (lock) {
+
+            if (!isCurrentTaskLocked(task)) {
+                return;
+            }
+
+            SubtitleRecord current =
+                    records.getById(task.subtitleId);
+
+            if (matchesTask(current, task)) {
+
+                accepted = records.applyTranslationResult(
+                        task.sessionId,
+                        task.generation,
+                        task.subtitleId,
+                        task.subtitleVersion,
+                        null,
+                        SubtitleRecord.ChineseStatus.FAILED
+                );
+
+                if (accepted) {
+                    updated = records.getById(task.subtitleId);
+                }
+            }
+
+            tasksBySubtitle.remove(task.subtitleId);
+        }
+
+        notifyRecordUpdated(updated);
+
+        if (accepted) {
+            notifyTranslationError(
+                    task.taskId,
+                    errorMessage
+            );
+        }
+    }
+
+    private void finishCancelled(TranslationTask task) {
+
+        SubtitleRecord updated = null;
+
+        synchronized (lock) {
+
+            if (!isCurrentTaskLocked(task)) {
+                return;
+            }
+
+            SubtitleRecord current =
+                    records.getById(task.subtitleId);
+
+            if (matchesTask(current, task)) {
+
+                records.applyTranslationResult(
+                        task.sessionId,
+                        task.generation,
+                        task.subtitleId,
+                        task.subtitleVersion,
+                        null,
+                        SubtitleRecord.ChineseStatus.CANCELLED
+                );
+
+                updated = records.getById(task.subtitleId);
+            }
+
+            tasksBySubtitle.remove(task.subtitleId);
+        }
+
+        notifyRecordUpdated(updated);
+    }
+
+    private void removeTask(TranslationTask task) {
+
+        synchronized (lock) {
+            if (isCurrentTaskLocked(task)) {
+                tasksBySubtitle.remove(task.subtitleId);
+            }
+        }
+    }
+
+    private boolean isCurrentTaskLocked(
+            TranslationTask task) {
+
+        if (closed
+                || task == null
+                || activeSessionId == null
+                || !activeSessionId.equals(task.sessionId)
+                || activeGeneration != task.generation) {
+            return false;
+        }
+
+        return tasksBySubtitle.get(task.subtitleId) == task;
+    }
+
+    private static boolean matchesRecord(
+            SubtitleRecord current,
+            SubtitleRecord expected) {
+
+        return current != null
+                && current.sessionId.equals(expected.sessionId)
+                && current.generation == expected.generation
+                && current.subtitleId.equals(expected.subtitleId)
+                && current.subtitleVersion == expected.subtitleVersion
+                && current.englishText.equals(expected.englishText);
+    }
+
+    private static boolean matchesTask(
+            SubtitleRecord current,
+            TranslationTask task) {
+
+        return current != null
+                && current.sessionId.equals(task.sessionId)
+                && current.generation == task.generation
+                && current.subtitleId.equals(task.subtitleId)
+                && current.subtitleVersion == task.subtitleVersion
+                && current.englishText.equals(task.sourceText);
+    }
+
+    private void cancelTaskLocked(
+            TranslationTask task,
+            boolean persistCancelled) {
+
+        if (task == null) {
+            return;
+        }
+
+        if (task.future != null) {
+            task.future.cancel(true);
+            executor.remove(task.future);
+        }
+
+        if (task.running) {
+            try {
+                engine.cancel();
+            } catch (Throwable error) {
+                Log.w(TAG,
+                        "Unable to cancel native translation",
+                        error);
+            }
+        }
+
+        if (persistCancelled) {
+            records.applyTranslationResult(
+                    task.sessionId,
+                    task.generation,
+                    task.subtitleId,
+                    task.subtitleVersion,
+                    null,
+                    SubtitleRecord.ChineseStatus.CANCELLED
+            );
+        }
+
+        tasksBySubtitle.remove(task.subtitleId);
+    }
+
+    private void cancelAllTasksLocked(
+            List<SubtitleRecord> changedRecords) {
+
+        List<TranslationTask> pending =
+                new ArrayList<>(tasksBySubtitle.values());
+
+        for (TranslationTask task : pending) {
+
+            cancelTaskLocked(task, true);
+
+            SubtitleRecord updated =
+                    records.getById(task.subtitleId);
+
+            if (updated != null) {
+                changedRecords.add(updated);
+            }
+        }
+
+        try {
+            engine.cancel();
+        } catch (Throwable error) {
+            Log.w(TAG,
+                    "Unable to cancel translation engine",
+                    error);
+        }
+
+        tasksBySubtitle.clear();
+    }
+
+    private void notifyRecordsUpdated(
+            List<SubtitleRecord> changedRecords) {
+
+        for (SubtitleRecord record : changedRecords) {
+            notifyRecordUpdated(record);
+        }
+    }
+
+    private void notifyRecordUpdated(
+            SubtitleRecord record) {
+
+        if (record == null) {
+            return;
+        }
+
+        try {
+            listener.onRecordUpdated(record);
+        } catch (Throwable error) {
+            Log.e(TAG,
+                    "Translation update listener failed",
+                    error);
+        }
+    }
+
+    private void notifyTranslationError(
+            String taskId,
+            String message) {
+
+        try {
+            listener.onTranslationError(
+                    taskId,
+                    message == null ? "UNKNOWN_ERROR" : message
+            );
+        } catch (Throwable error) {
+            Log.e(TAG,
+                    "Translation error listener failed",
+                    error);
+        }
+    }
+
+    @Override
+    public void close() {
+
+        synchronized (lock) {
+
+            if (closed) {
+                return;
+            }
+
+            closed = true;
+
+            cancelAllTasksLocked(
+                    new ArrayList<>()
+            );
+
+            activeSessionId = null;
+            activeGeneration = -1L;
+        }
+
+        executor.shutdownNow();
+
+        try {
+            engine.cancel();
+        } catch (Throwable error) {
+            Log.w(TAG,
+                    "Unable to cancel engine during shutdown",
+                    error);
+        }
+
+        try {
+            executor.awaitTermination(
+                    10L,
+                    TimeUnit.SECONDS
+            );
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+        }
+
+        try {
+            engine.close();
+        } catch (Throwable error) {
+            Log.e(TAG,
+                    "Unable to close translation engine",
+                    error);
+        }
+
+        Log.i(TAG, "Translation coordinator closed");
+    }
+
+    /**
+     * Immutable identity and input snapshot for one translation.
+     */
+    private static final class TranslationTask {
+
+        final String taskId;
+        final String sessionId;
+        final long generation;
+        final String subtitleId;
+        final long subtitleVersion;
+        final String sourceText;
+        final String sourceLanguage;
+        final String targetLanguage;
+
+        FutureTask<Void> future;
+
+        boolean running;
+
+        TranslationTask(
+                String taskId,
+                String sessionId,
+                long generation,
+                String subtitleId,
+                long subtitleVersion,
+                String sourceText,
+                String sourceLanguage,
+                String targetLanguage) {
+
+            this.taskId = taskId;
+            this.sessionId = sessionId;
+            this.generation = generation;
+            this.subtitleId = subtitleId;
+            this.subtitleVersion = subtitleVersion;
+            this.sourceText = sourceText;
+            this.sourceLanguage = sourceLanguage;
+            this.targetLanguage = targetLanguage;
+        }
+    }
+}
