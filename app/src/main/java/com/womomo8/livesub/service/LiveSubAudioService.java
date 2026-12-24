@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.service;
 
 import android.app.Notification;
@@ -13,9 +14,8 @@ import android.util.Log;
 
 import com.womomo8.livesub.audio.AudioFrame;
 import com.womomo8.livesub.audio.AudioTimelineAnchor;
-import com.womomo8.livesub.audio.AudioInput;
 import com.womomo8.livesub.audio.BoundedAudioFrameQueue;
-import com.womomo8.livesub.audio.SystemAudioPolicyInput;
+import com.womomo8.livesub.audio.ipc.AudioCaptureClient;
 import com.womomo8.livesub.core.AudioSession;
 import com.womomo8.livesub.core.SessionManager;
 import com.womomo8.livesub.speech.Pcm16AudioPreprocessor;
@@ -63,7 +63,7 @@ public final class LiveSubAudioService extends Service {
     private volatile boolean stopRequested;
     private volatile boolean inputStopped = true;
 
-    private volatile SystemAudioPolicyInput input;
+    private volatile AudioCaptureClient captureClient;
     private volatile SpeechEngine speechEngine;
     private volatile Thread drainThread;
     private volatile Thread initializationThread;
@@ -110,7 +110,7 @@ public final class LiveSubAudioService extends Service {
                 "Subtitle records restored: "
                         + subtitleRecords.countAll());
     }
-    
+
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null
@@ -385,38 +385,16 @@ public final class LiveSubAudioService extends Service {
                 return;
             }
 
-            SystemAudioPolicyInput createdInput =
-                    new SystemAudioPolicyInput(this);
-
-            // Publish input and stop state atomically.
-            synchronized (this) {
-                if (stopRequested) {
-                    inputStopped = true;
-                } else {
-                    input = createdInput;
-                }
-            }
-
-            if (stopRequested) {
-                inputStopped = true;
-                return;
-            }
-
-            createdInput.start(
-                    session,
-                    currentTimelineSegmentId,
-                    new AudioInput.Listener() {
-                @Override
-                public void onFrame(AudioFrame frame) {
-                    if (frame != null && !stopRequested) {
-                        frames.offer(frame);
-                    }
-                }
+            AudioCaptureClient createdCaptureClient =
+                    new AudioCaptureClient(
+                            getApplicationContext(),
+                            frames,
+                            new AudioCaptureClient.Listener() {
 
                 @Override
                 public void onError(String stage, Throwable error) {
                     Log.e(TAG,
-                            "Audio input error at " + stage,
+                            "System audio capture error at " + stage,
                             error);
 
                     updateNotification(
@@ -426,16 +404,46 @@ public final class LiveSubAudioService extends Service {
 
                 @Override
                 public void onStopped(AudioSession ended) {
-                    Log.i(TAG, "Audio input stopped");
+                    Log.i(TAG,
+                            "System audio capture stopped: "
+                                    + ended.sessionId
+                                    + " generation="
+                                    + ended.generation);
 
                     inputStopped = true;
                 }
             });
 
-            // STOP may have arrived while AudioPolicy/AudioRecord
-            // resources were being created. Stop again after start().
+            // Publish the client and stop state atomically.
+            synchronized (this) {
+                if (stopRequested) {
+                    inputStopped = true;
+                } else {
+                    captureClient = createdCaptureClient;
+                }
+            }
+
             if (stopRequested) {
-                createdInput.stop();
+                inputStopped = true;
+                return;
+            }
+
+            /*
+             * start() binds the isolated capture process and transfers
+             * the shared-memory handle. It runs on this initializer
+             * worker, never on the main thread.
+             */
+            createdCaptureClient.start(
+                    session,
+                    currentTimelineSegmentId
+            );
+
+            // STOP may have arrived while binding or starting capture.
+            if (stopRequested) {
+                createdCaptureClient.stop(
+                        session.sessionId,
+                        session.generation
+                );
                 return;
             }
 
@@ -456,13 +464,16 @@ public final class LiveSubAudioService extends Service {
             stopRequested = true;
             inputStopped = true;
 
-            SystemAudioPolicyInput activeInput = input;
-            if (activeInput != null) {
+            AudioCaptureClient activeCapture = captureClient;
+            if (activeCapture != null) {
                 try {
-                    activeInput.stop();
+                    activeCapture.stop(
+                            session.sessionId,
+                            session.generation
+                    );
                 } catch (Throwable stopError) {
                     Log.e(TAG,
-                            "Unable to stop partially started audio input",
+                            "Unable to stop partially started audio capture",
                             stopError);
                 }
             }
@@ -763,7 +774,7 @@ public final class LiveSubAudioService extends Service {
     }
 
     private void requestStop(boolean updateStatus) {
-        SystemAudioPolicyInput activeInput;
+        AudioCaptureClient activeCapture;
 
         synchronized (this) {
             if (stopRequested) {
@@ -771,9 +782,9 @@ public final class LiveSubAudioService extends Service {
             }
 
             stopRequested = true;
-            activeInput = input;
+            activeCapture = captureClient;
 
-            if (activeInput == null) {
+            if (activeCapture == null) {
                 inputStopped = true;
             }
         }
@@ -784,11 +795,20 @@ public final class LiveSubAudioService extends Service {
             );
         }
 
-        if (activeInput != null) {
-            try {
-                activeInput.stop();
-            } catch (Throwable error) {
-                Log.e(TAG, "Unable to stop audio input", error);
+        if (activeCapture != null) {
+            AudioSession session = activeSession;
+
+            if (session != null) {
+                try {
+                    activeCapture.stop(
+                            session.sessionId,
+                            session.generation
+                    );
+                } catch (Throwable error) {
+                    Log.e(TAG,
+                            "Unable to stop system audio capture",
+                            error);
+                }
             }
         }
     }
@@ -845,7 +865,7 @@ public final class LiveSubAudioService extends Service {
         sessions.end();
         activeSession = null;
 
-        input = null;
+        captureClient = null;
         drainThread = null;
 
         pipelineStarted.set(false);
