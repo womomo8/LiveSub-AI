@@ -972,32 +972,26 @@ private void handleDiscontinuity(
             return;
         }
 
-        try {
-            SpeechResult.TokenTimestampOrigin origin =
-                    latestTokenTimestampsSeconds.length > 0
-                            ? SpeechResult.TokenTimestampOrigin.SHERPA_SEGMENT_RELATIVE
-                            : SpeechResult.TokenTimestampOrigin.UNAVAILABLE;
+        SpeechResult.TokenTimestampOrigin origin =
+                latestTokenTimestampsSeconds.length > 0
+                        ? SpeechResult.TokenTimestampOrigin.SHERPA_SEGMENT_RELATIVE
+                        : SpeechResult.TokenTimestampOrigin.UNAVAILABLE;
 
-            current.onResult(new SpeechResult(
-                    workerSessionId,
-                    workerGeneration,
-                    workerTimelineSegmentId,
-                    currentSegmentId,
-                    currentRevision,
-                    lastPartialText,
-                    stability,
-                    stability == SpeechResult.Stability.FINAL,
-                    latestTimestampUs,
-                    latestAsrSegmentStartTimeSeconds,
-                    latestTokens,
-                    latestTokenTimestampsSeconds,
-                    origin));
-
-        } catch (Throwable ignored) {
-            // Listener failure must not terminate the worker.
-        }
+        current.onResult(new SpeechResult(
+                workerSessionId,
+                workerGeneration,
+                workerTimelineSegmentId,
+                currentSegmentId,
+                currentRevision,
+                lastPartialText,
+                stability,
+                stability == SpeechResult.Stability.FINAL,
+                latestTimestampUs,
+                latestAsrSegmentStartTimeSeconds,
+                latestTokens,
+                latestTokenTimestampsSeconds,
+                origin));
     }
-
 
     private void reportError(
             String sessionId,
