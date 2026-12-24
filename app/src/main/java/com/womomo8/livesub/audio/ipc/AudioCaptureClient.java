@@ -577,6 +577,7 @@ public final class AudioCaptureClient {
         }
     }
 
+
     /**
      * 发送远程停止请求。
      *
@@ -602,10 +603,7 @@ public final class AudioCaptureClient {
             service = remoteService;
             session = activeSession;
 
-            if (service == null) {
-                // Binder 已断开，无法再等待远程停止回调。
-                service = null;
-            } else {
+            if (service != null) {
                 stopRequestSent = true;
             }
         }
@@ -633,6 +631,7 @@ public final class AudioCaptureClient {
             completeTermination(true);
         }
     }
+
 
     /**
      * 处理服务断开、绑定死亡等意外终止。
