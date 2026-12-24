@@ -26,6 +26,7 @@ import com.womomo8.livesub.speech.SpeechTimelineProcessor;
 import com.womomo8.livesub.speech.SpeechTimelineResult;
 import com.womomo8.livesub.subtitle.SubtitleRecord;
 import com.womomo8.livesub.subtitle.SubtitleRecordManager;
+import com.womomo8.livesub.subtitle.display.SubtitleDisplayController;
 
 import java.io.File;
 import java.util.UUID;
@@ -50,6 +51,7 @@ public final class LiveSubAudioService extends Service {
 
     private final SessionManager sessions = new SessionManager();
     private SubtitleRecordManager subtitleRecords;
+    private volatile SubtitleDisplayController subtitleDisplay;
 
     private final Handler main =
             new Handler(Looper.getMainLooper());
@@ -105,6 +107,17 @@ public final class LiveSubAudioService extends Service {
         subtitleRecords = new SubtitleRecordManager(
                 getApplicationContext()
         );
+
+        try {
+            subtitleDisplay = new SubtitleDisplayController(
+                    getApplicationContext()
+            );
+        } catch (Throwable displayError) {
+            // Display initialization must not disable audio capture or ASR.
+            Log.e(TAG,
+                    "Unable to initialize subtitle display; ASR will continue",
+                    displayError);
+        }
 
         Log.i(TAG,
                 "Subtitle records restored: "
@@ -164,6 +177,7 @@ public final class LiveSubAudioService extends Service {
                 session.sessionId,
                 session.generation
         );
+        activateSubtitleDisplaySession(session);
 
         Thread initializer = new Thread(
                 () -> initializeAndStart(session),
@@ -254,6 +268,10 @@ public final class LiveSubAudioService extends Service {
                     return;
                 }
 
+                // The accepted English record is displayed immediately;
+                // timeline enrichment must not delay its first appearance.
+                acceptSubtitleForDisplay(record);
+
                 // Apply a valid start time without inventing an end time.
                 if (timelineResult != null
                         && timelineResult.startTimeUs
@@ -274,6 +292,7 @@ public final class LiveSubAudioService extends Service {
 
                         if (updated != null) {
                             record = updated;
+                            updateSubtitleDisplay(updated);
                         }
 
                     } catch (RuntimeException timelineSaveError) {
@@ -838,10 +857,73 @@ public final class LiveSubAudioService extends Service {
         AudioSession session = activeSession;
 
         if (session != null) {
+            clearSubtitleDisplaySession(session);
+
             subtitleRecords.clearActiveSession(
                     session.sessionId,
                     session.generation
             );
+        }
+    }
+
+    private void activateSubtitleDisplaySession(AudioSession session) {
+        SubtitleDisplayController display = subtitleDisplay;
+
+        if (display == null || session == null) return;
+
+        try {
+            display.setActiveSession(session.sessionId, session.generation);
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to activate subtitle display session", error);
+        }
+    }
+
+    private void acceptSubtitleForDisplay(SubtitleRecord record) {
+        SubtitleDisplayController display = subtitleDisplay;
+
+        if (display == null || record == null) return;
+
+        try {
+            display.acceptCurrentRecord(record);
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to display accepted English subtitle", error);
+        }
+    }
+
+    private void updateSubtitleDisplay(SubtitleRecord record) {
+        SubtitleDisplayController display = subtitleDisplay;
+
+        if (display == null || record == null) return;
+
+        try {
+            display.updateCurrentRecord(record);
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to update displayed subtitle", error);
+        }
+    }
+
+    private void clearSubtitleDisplaySession(AudioSession session) {
+        SubtitleDisplayController display = subtitleDisplay;
+
+        if (display == null || session == null) return;
+
+        try {
+            display.clearActiveSession(session.sessionId, session.generation);
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to clear subtitle display session", error);
+        }
+    }
+
+    private void closeSubtitleDisplay() {
+        SubtitleDisplayController display = subtitleDisplay;
+        subtitleDisplay = null;
+
+        if (display == null) return;
+
+        try {
+            display.close();
+        } catch (Throwable error) {
+            Log.e(TAG, "Unable to close subtitle display", error);
         }
     }
 
@@ -974,7 +1056,10 @@ public final class LiveSubAudioService extends Service {
             // 第三步：确保引擎关闭。
             closeEngine();
 
-            // 第四步：所有可能写入字幕记录的工作流程结束后，
+            // 第四步：关闭显示资源。
+            closeSubtitleDisplay();
+
+            // 第五步：所有可能写入字幕记录的工作流程结束后，
             // 才关闭数据库。
             SubtitleRecordManager manager = subtitleRecords;
 
