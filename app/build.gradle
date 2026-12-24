@@ -7,6 +7,8 @@ android {
     namespace 'com.womomo8.livesub'
     compileSdk 28
 
+    ndkVersion '22.1.7171670'
+
     buildFeatures {
         aidl true
     }
@@ -20,6 +22,13 @@ android {
 
         ndk {
             abiFilters 'armeabi-v7a'
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
         }
     }
 
