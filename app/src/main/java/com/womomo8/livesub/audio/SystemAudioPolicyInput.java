@@ -28,6 +28,9 @@ public final class SystemAudioPolicyInput implements AudioInput {
     private volatile Listener listener;
     private volatile AudioSession session;
 
+    // Supplied by LiveSubAudioService; this class never generates timeline IDs.
+    private volatile String timelineSegmentId;
+
     private long sequence;
     private long nextSourceSampleFrameIndex;
 
@@ -36,11 +39,22 @@ public final class SystemAudioPolicyInput implements AudioInput {
     }
 
     @Override
-    public synchronized void start(AudioSession newSession, Listener newListener) throws Exception {
+    public synchronized void start(
+            AudioSession newSession,
+            String newTimelineSegmentId,
+            Listener newListener) throws Exception {
+
         if (running.get() || worker != null) return;
-        if (newSession == null || newListener == null) throw new IllegalArgumentException();
+
+        if (newSession == null
+                || newTimelineSegmentId == null
+                || newTimelineSegmentId.isEmpty()
+                || newListener == null) {
+            throw new IllegalArgumentException("Invalid audio input start arguments");
+        }
 
         session = newSession;
+        timelineSegmentId = newTimelineSegmentId;
         listener = newListener;
         sequence = 0L;
         nextSourceSampleFrameIndex = 0L;
@@ -147,7 +161,11 @@ public final class SystemAudioPolicyInput implements AudioInput {
 
                     Listener target = listener;
                     AudioSession activeSession = session;
-                    if (target != null && activeSession != null) {
+                    String activeTimelineSegmentId = timelineSegmentId;
+
+                    if (target != null
+                            && activeSession != null
+                            && activeTimelineSegmentId != null) {
                         target.onFrame(new AudioFrame(
                                 activeSession.sessionId,
                                 activeSession.generation,
@@ -160,7 +178,9 @@ public final class SystemAudioPolicyInput implements AudioInput {
                                 pcm,
                                 sampleCount,
                                 sourceSampleFrameIndex,
-                                false
+                                activeTimelineSegmentId,
+                                false,
+                                AudioFrame.DISCONTINUITY_REASON_NONE
                         ));
                     }
 
