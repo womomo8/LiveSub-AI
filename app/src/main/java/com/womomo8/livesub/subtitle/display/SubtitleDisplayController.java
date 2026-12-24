@@ -17,8 +17,8 @@ import com.womomo8.livesub.subtitle.SubtitleRecord;
  * 4. 时间轴计算；
  * 5. 字幕显示时长推算。
  *
- * 英文识别结果先显示。
- * 中文翻译成功后，再更新同一条字幕。
+ * 新识别记录和已有记录更新使用不同入口，
+ * 防止迟到的旧字幕翻译结果重新抢占屏幕。
  */
 public final class SubtitleDisplayController implements AutoCloseable {
 
@@ -38,8 +38,7 @@ public final class SubtitleDisplayController implements AutoCloseable {
 
     private DisplayMode displayMode = DisplayMode.BILINGUAL;
 
-    private String currentSubtitleId;
-    private long currentSubtitleVersion = -1L;
+    private SubtitleRecord currentRecord;
 
     public SubtitleDisplayController(Context context) {
         if (context == null) {
@@ -71,8 +70,7 @@ public final class SubtitleDisplayController implements AutoCloseable {
         activeSessionId = sessionId;
         activeGeneration = generation;
 
-        currentSubtitleId = null;
-        currentSubtitleVersion = -1L;
+        currentRecord = null;
 
         renderer.hide();
     }
@@ -99,8 +97,7 @@ public final class SubtitleDisplayController implements AutoCloseable {
         activeSessionId = null;
         activeGeneration = -1L;
 
-        currentSubtitleId = null;
-        currentSubtitleVersion = -1L;
+        currentRecord = null;
 
         renderer.hide();
     }
@@ -109,6 +106,7 @@ public final class SubtitleDisplayController implements AutoCloseable {
      * 修改显示模式。
      *
      * 模式变化不修改字幕记录。
+     * 从 OFF 恢复时重新显示当前记录。
      */
     public synchronized void setDisplayMode(
             DisplayMode mode) {
@@ -127,6 +125,11 @@ public final class SubtitleDisplayController implements AutoCloseable {
 
         if (mode == DisplayMode.OFF) {
             renderer.hide();
+            return;
+        }
+
+        if (currentRecord != null) {
+            render(currentRecord);
         }
     }
 
@@ -135,22 +138,67 @@ public final class SubtitleDisplayController implements AutoCloseable {
     }
 
     /**
-     * 接收已经保存的字幕记录。
+     * 接收一条已经由 SubtitleRecordManager 接受的当前识别记录。
      *
-     * 同一字幕记录允许：
-     * 1. 英文 PARTIAL / STABLE / FINAL 更新；
-     * 2. 同一英文版本的中文翻译更新。
+     * 只有这个入口允许切换当前显示字幕身份。
      *
-     * 拒绝：
-     * 1. 非当前会话记录；
-     * 2. 旧英文版本；
-     * 3. 已被新字幕替代的旧字幕更新。
-     *
-     * 此方法不要求字幕时间轴必须已经可用。
-     * 实时英文识别结果不能因为时间轴未知而丢失显示机会。
+     * 调用方必须保证该记录确实是当前识别流程接受的新记录，
+     * 不能把异步翻译结果或历史记录传入此入口。
      */
-    public synchronized boolean acceptRecord(
+    public synchronized boolean acceptCurrentRecord(
             SubtitleRecord record) {
+
+        if (!isValidRecord(record)) {
+            return false;
+        }
+
+        currentRecord = record;
+
+        render(record);
+
+        return true;
+    }
+
+    /**
+     * 更新当前屏幕正在显示的字幕记录。
+     *
+     * 用于：
+     * 1. 当前字幕的英文文本修订；
+     * 2. 当前字幕的中文翻译结果；
+     * 3. 当前字幕的时间轴信息更新。
+     *
+     * 不允许通过此入口切换到另一条字幕。
+     * 因此旧字幕迟到的翻译结果不能重新抢占屏幕。
+     */
+    public synchronized boolean updateCurrentRecord(
+            SubtitleRecord record) {
+
+        if (!isValidRecord(record)) {
+            return false;
+        }
+
+        if (currentRecord == null
+                || !currentRecord.subtitleId.equals(record.subtitleId)) {
+            return false;
+        }
+
+        if (record.subtitleVersion
+                < currentRecord.subtitleVersion) {
+            return false;
+        }
+
+        currentRecord = record;
+
+        render(record);
+
+        return true;
+    }
+
+    /**
+     * 检查记录是否属于当前有效会话，
+     * 并且包含可显示的英文文本。
+     */
+    private boolean isValidRecord(SubtitleRecord record) {
 
         if (closed || record == null) {
             return false;
@@ -162,39 +210,9 @@ public final class SubtitleDisplayController implements AutoCloseable {
             return false;
         }
 
-        if (record.englishText == null
-                || record.englishText.trim().length() == 0) {
-            return false;
-        }
-
-        if (currentSubtitleId == null) {
-
-            currentSubtitleId = record.subtitleId;
-            currentSubtitleVersion = record.subtitleVersion;
-
-        } else if (currentSubtitleId.equals(record.subtitleId)) {
-
-            if (record.subtitleVersion < currentSubtitleVersion) {
-                return false;
-            }
-
-            currentSubtitleVersion = record.subtitleVersion;
-
-        } else {
-
-            /*
-             * 新字幕记录到达后，切换当前显示身份。
-             *
-             * 同一个会话中的旧字幕翻译结果不能重新抢占屏幕。
-             * 历史字幕仍然保留在数据库中。
-             */
-            currentSubtitleId = record.subtitleId;
-            currentSubtitleVersion = record.subtitleVersion;
-        }
-
-        render(record);
-
-        return true;
+        return record.subtitleId != null
+                && record.englishText != null
+                && record.englishText.trim().length() > 0;
     }
 
     /**
@@ -256,8 +274,7 @@ public final class SubtitleDisplayController implements AutoCloseable {
         activeSessionId = null;
         activeGeneration = -1L;
 
-        currentSubtitleId = null;
-        currentSubtitleVersion = -1L;
+        currentRecord = null;
 
         renderer.close();
     }
