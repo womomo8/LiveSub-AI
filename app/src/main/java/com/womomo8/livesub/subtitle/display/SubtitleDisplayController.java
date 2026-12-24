@@ -2,6 +2,7 @@
 package com.womomo8.livesub.subtitle.display;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 
 import com.womomo8.livesub.subtitle.SubtitleRecord;
 
@@ -31,6 +32,11 @@ public final class SubtitleDisplayController implements AutoCloseable {
 
     private final SubtitleOverlayRenderer renderer;
 
+    private final SharedPreferences displayPreferences;
+
+    private final SharedPreferences.OnSharedPreferenceChangeListener
+            displayModeListener;
+
     private boolean closed;
 
     private String activeSessionId;
@@ -45,7 +51,54 @@ public final class SubtitleDisplayController implements AutoCloseable {
             throw new IllegalArgumentException("context");
         }
 
-        renderer = new SubtitleOverlayRenderer(context);
+        Context applicationContext =
+                context.getApplicationContext();
+
+        renderer = new SubtitleOverlayRenderer(applicationContext);
+
+        displayPreferences =
+                SubtitleDisplayPreferences.getPreferences(
+                        applicationContext
+                );
+
+        displayMode =
+                SubtitleDisplayPreferences.read(displayPreferences);
+
+        displayModeListener = (preferences, key) -> {
+
+            if (!SubtitleDisplayPreferences.KEY_DISPLAY_MODE.equals(key)) {
+                return;
+            }
+
+            synchronized (SubtitleDisplayController.this) {
+
+                if (closed) {
+                    return;
+                }
+
+                DisplayMode updatedMode =
+                        SubtitleDisplayPreferences.read(preferences);
+
+                if (displayMode == updatedMode) {
+                    return;
+                }
+
+                displayMode = updatedMode;
+
+                if (displayMode == DisplayMode.OFF) {
+                    renderer.hide();
+                    return;
+                }
+
+                if (currentRecord != null) {
+                    render(currentRecord);
+                }
+            }
+        };
+
+        displayPreferences.registerOnSharedPreferenceChangeListener(
+                displayModeListener
+        );
     }
 
     /**
@@ -103,7 +156,7 @@ public final class SubtitleDisplayController implements AutoCloseable {
     }
 
     /**
-     * 修改显示模式。
+     * 修改显示模式并持久化。
      *
      * 模式变化不修改字幕记录。
      * 从 OFF 恢复时重新显示当前记录。
@@ -117,19 +170,23 @@ public final class SubtitleDisplayController implements AutoCloseable {
             throw new IllegalArgumentException("mode");
         }
 
-        if (displayMode == mode) {
-            return;
-        }
+        boolean changed = displayMode != mode;
 
         displayMode = mode;
 
         if (mode == DisplayMode.OFF) {
             renderer.hide();
-            return;
+        } else if (currentRecord != null) {
+            render(currentRecord);
         }
 
-        if (currentRecord != null) {
-            render(currentRecord);
+        if (changed) {
+            displayPreferences.edit()
+                    .putString(
+                            SubtitleDisplayPreferences.KEY_DISPLAY_MODE,
+                            mode.name()
+                    )
+                    .apply();
         }
     }
 
@@ -270,6 +327,10 @@ public final class SubtitleDisplayController implements AutoCloseable {
         }
 
         closed = true;
+
+        displayPreferences.unregisterOnSharedPreferenceChangeListener(
+                displayModeListener
+        );
 
         activeSessionId = null;
         activeGeneration = -1L;
