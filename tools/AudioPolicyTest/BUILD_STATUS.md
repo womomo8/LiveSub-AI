@@ -3,109 +3,167 @@
 
 最后更新日期：2026-12-24
 
-## 一、目标设备基线
+## 一、目标设备
 
-- 目标设备：CM311-1SA / S905L3A-B。
-- 操作系统：Android 9 / API 28。
-- CPU 架构：ARM32。
-- 目标采集格式：48 kHz、双声道、PCM16。
-- 本项目是 LiveSub AI 的独立音频采集诊断工具，不代表正式应用已经完成系统音频接入。
+- 设备：CM311-1SA / S905L3A-B
+- 系统：Android 9 / API 28
+- CPU 架构：ARM32
+- 采集格式：48 kHz、双声道、PCM16
+- RAM：2GB
+- Root：已具备
 
-## 二、已确认的 Android 9 系统接口
+## 二、Android 9 系统音频接口
 
-- Android 9 AOSP 源码确认存在 `AudioManager.registerAudioPolicy(AudioPolicy)` 系统接口，该接口要求 `MODIFY_AUDIO_ROUTING` 权限。
-- Android 9 AOSP 源码确认 `AudioPolicy.createAudioRecordSink(AudioMix)` 使用 `MediaRecorder.AudioSource.REMOTE_SUBMIX` 创建音频采集入口。
-- Android 9 的 REMOTE_SUBMIX 输入路径同时检查录音授权和系统音频采集授权。
-- Android 9 的录音授权检查涉及 `RECORD_AUDIO`，因此诊断应用声明该权限并请求运行时授权。
-- Android 9 API 28 提供 `AudioRecord.getTimestamp(AudioTimestamp, int)` 和 `AudioTimestamp.TIMEBASE_BOOTTIME`。
-- `TIMEBASE_BOOTTIME` 与 `SystemClock.elapsedRealtimeNanos()` 使用相同时间基准。
+已确认 Android 9 AOSP 存在以下接口和权限检查：
 
-以上是系统接口和源码层面的确认，不代表目标设备 ROM 一定允许成功调用这些接口。
+- `AudioManager.registerAudioPolicy(AudioPolicy)`
+- `AudioPolicy.createAudioRecordSink(AudioMix)`
+- `REMOTE_SUBMIX` 系统播放音频回环采集
+- `RECORD_AUDIO` 录音授权检查
+- `CAPTURE_AUDIO_OUTPUT` 系统播放音频采集授权检查
+- `MODIFY_AUDIO_ROUTING` AudioPolicy 路由管理权限
 
-## 三、源码与构建验证
+目标设备的实际采集结果见下文，不能再将系统播放音频采集标记为尚未验证。
 
-### 3.1 源码检查
+## 三、诊断工具构建
 
-- Java 源码曾使用本地生成的最小 Android Framework 模拟接口进行 `javac` 编译检查。
-- AndroidManifest.xml、strings.xml 和 privileged permission XML 已进行结构解析。
-- 诊断工具已经加入 PCM 采集统计。
-- 诊断工具已经加入 `AudioRecord.getTimestamp()` 观测。
-- 时间戳观测使用 `AudioTimestamp.TIMEBASE_BOOTTIME`。
-- 时间戳统计区分 API 调用次数、API 成功次数、有效时间戳次数、API 失败次数、字段无效次数和异常次数。
-- 时间戳倒退分别统计 framePosition 和 nanoTime。
-- PCM 读取的双声道完整帧计数保留跨读取块的奇数 short 余数，避免不完整声道数据造成帧数计算偏差。
-
-### 3.2 Android Gradle 实际构建
-
-**状态：已成功。**
+状态：已成功。
 
 - GitHub 提交：`62a89b20ff6712977dad24655c71d1b9b7c6eac9`
-- 提交日期：2026-12-24。
-- GitHub Actions 工作流：`Build AudioPolicy diagnostic APK`。
-- 工作流运行编号：`10`。
-- 工作流运行结果：成功。
-- Android SDK Platform 28 安装步骤：成功。
-- Gradle 8.2 环境配置：成功。
-- `:app:assembleDebug`：成功。
-- APK 输出检查：成功。
-- APK 构建产物上传：成功。
-- 构建产物名称：`AudioPolicyTest-debug-apk`。
-- 构建产物有效期至：2027-01-07（以 GitHub Actions 实际保留策略为准）。
+- 工作流：`Build AudioPolicy diagnostic APK`
+- 工作流运行编号：`10`
+- Android SDK Platform 28：成功
+- Gradle 8.2：成功
+- `:app:assembleDebug`：成功
+- APK 打包：成功
+- 构建产物上传：成功
 
-这次结果证明当前提交的诊断工具源码已经通过 Android SDK 和 Gradle 的实际构建及 APK 打包流程。
+## 四、目标电视盒 PCM 实机采集
 
-它不代表 APK 已经安装到目标设备，也不代表系统音频采集已经成功。
+<成功> 
 
-## 四、尚未完成的目标设备验证
+状态：**已成功，两次实机采集均获得真实、非零 PCM 数据。**
 
-以下项目均不得标记为通过：
+诊断应用包名：
 
-1. APK 是否能够在目标电视盒正常安装和启动。
-2. APK 是否能够通过 ROM 的隐藏系统 API 访问限制。
-3. `/system/priv-app` 部署和权限白名单处理后，系统权限是否实际授予。
-4. `AudioPolicy` 是否能够成功注册。
-5. `AudioRecord` 是否能够正常初始化并进入录音状态。
-6. 播放其他应用的媒体内容时，是否能够采集到持续、有效的非零 PCM。
-7. `AudioTimestamp.getTimestamp()` 在目标设备上是否能够持续返回有效数据。
-8. `framePosition` 和应用读取帧数之间的关系是否稳定、可解释。
-9. `framePosition` 和 `nanoTime` 是否持续单调，有无倒退、停滞或重置。
-10. 是否有足够证据判断时间戳的实际来源和精度。
+`com.womomo8.livesub.audiopolicytest`
 
-## 五、AudioTimestamp 诊断边界
+两次实测结果：
 
-当前时间戳功能只负责采集观测数据，不负责改变正式应用的时间轴策略。
+| 项目 | 第一次 | 第二次 |
+|---|---:|---:|
+| AudioRecord 状态 | 3 | 3 |
+| 完整样本数 | 2,658,304 | 5,992,448 |
+| 非零样本比例 | 46.95% | 15.62% |
+| RMS | 988.7 | 413.3 |
+| Peak | 9529 | 8471 |
 
-必须遵守以下限制：
+两次测试均获得了真实、非零的系统播放 PCM 数据。
 
-- API 调用成功不等于硬件时间戳已经验证。
-- `framePosition` 不得未经验证直接当作应用读取的 PCM 帧位置。
-- `framePosition` 与应用读取帧数的差值只是观测结果，不得直接解释为采集延迟。
-- Java 层时间戳接口不直接暴露底层实际选择的时间戳位置。
-- 偏移量稳定也不能单独证明时间戳来自硬件。
-- 诊断工具的测量结果不能直接替代正式应用的 `AudioTimelineAnchor`。
-- 在完成源码核查、目标设备测量和必要验证之前，正式应用不得将时间质量提升为 `HARDWARE_VERIFIED`。
+测试结束时执行了：
 
-正式应用继续遵守现有核心数据契约，使用当前已经定义的时间质量和映射规则。
+- 停止采集
+- 释放 AudioRecord
+- 注销 AudioPolicy
 
-## 六、当前阶段结论
+### 本项结论
 
-已经完成：
+**目标电视盒的系统播放音频回环采集已经实机验证成功。**
 
-- Android 9 系统音频采集接口源码研究。
-- 独立诊断工具 PCM 采集统计功能。
-- AudioTimestamp 诊断功能。
-- Android 9 SDK / Gradle 实际构建。
-- APK 打包和构建产物上传。
+这项测试不再列为待完成任务，不得要求用户重复测试。
 
-尚未完成：
+## 五、AudioTimestamp 时间戳
 
-- 目标设备安装和权限验证。
-- 真实系统播放音频的 PCM 采集验证。
-- 目标设备 AudioTimestamp 连续性和偏移关系验证。
-- 时间戳质量判定。
+当前已有时间戳诊断代码，使用：
 
-因此，当前只能认定为：
+`AudioRecord.getTimestamp(AudioTimestamp, AudioTimestamp.TIMEBASE_BOOTTIME)`
 
-**诊断工具已经完成 Android Gradle 构建，目标设备音频采集和时间戳验证尚未完成。**
+仍需区分：
 
-不得将本文件记载的构建成功扩大解释为 LiveSub AI 第一阶段已经验收通过。
+- API 调用成功
+- 时间戳字段有效
+- framePosition 连续性
+- nanoTime 连续性
+- 与实际 PCM 读取位置的对应关系
+
+在没有完整数据证据前，不将时间戳质量认定为 `HARDWARE_VERIFIED`。
+
+不得因为时间戳尚未完成最终判定，而否定已经成功的 PCM 采集结果。
+
+## 六、正式应用接入状态
+
+正式应用包名：
+
+`com.womomo8.livesub`
+
+当前已经建立：
+
+- 独立音频采集服务进程
+- AudioPolicy 采集入口
+- AIDL 跨进程接口
+- SharedMemory PCM 数据传输
+- 核心进程音频接收客户端
+
+相关文件：
+
+- `SystemAudioPolicyInput.java`
+- `SystemAudioCaptureService.java`
+- `AudioCaptureClient.java`
+- `SharedPcmBuffer.java`
+- `IAudioCaptureService.aidl`
+- `IAudioCaptureCallback.aidl`
+
+需要与诊断工具的成功结果严格区分：
+
+诊断工具已经证明目标设备可以采集系统播放 PCM。
+
+正式应用的独立进程、共享内存和核心接收链路仍需以正式应用运行结果验收，不能直接把诊断工具的结果当作正式应用跨进程验收结果。
+
+## 七、特权权限部署
+
+正式应用需要检查并正确获得：
+
+- `CAPTURE_AUDIO_OUTPUT`
+- `MODIFY_AUDIO_ROUTING`
+
+当前新增部署脚本：
+
+`tools/deployment/install-privileged-app.sh`
+
+该脚本尚未实机执行。
+
+部署前需要确认目标 ROM 的特权应用扫描、权限白名单和系统目录处理方式。
+
+不得在没有安全部署方案的情况下要求用户执行脚本或修改系统分区。
+
+## 八、当前状态汇总
+
+| 项目 | 状态 |
+|---|---|
+| 目标设备 Root | 已验证 |
+| Android 9 系统音频接口 | 已确认 |
+| 诊断工具 Android 构建 | 已成功 |
+| 目标设备 AudioRecord 初始化 | 已成功 |
+| 目标设备系统播放 PCM 采集 | **已成功，两次** |
+| 非零 PCM 数据 | **已成功，两次** |
+| AudioRecord 释放 | 已执行 |
+| AudioPolicy 注销 | 已执行 |
+| AudioTimestamp 最终质量判定 | 待完成 |
+| 正式应用独立进程接入 | 已实现代码，待正式应用验收 |
+| SharedMemory 跨进程接收 | 已实现代码，待正式应用验收 |
+| 正式应用特权部署 | 待确认部署方案 |
+| 英文实时字幕 | 待完成 |
+
+## 九、当前工作重点
+
+不再重复研究或测试已经成功的基础 PCM 采集。
+
+后续工作集中在：
+
+1. 完成正式应用的特权权限部署。
+2. 验证正式应用独立进程和共享内存接收链路。
+3. 将真实 PCM 输入正式英文流式 ASR。
+4. 实现英文字幕生成和独立显示。
+5. 保证中文翻译失败不影响英文字幕。
+
+所有工作继续遵守 `ARCHITECTURE.md`、`CORE_DATA_CONTRACTS.md` 和 `AI_DEVELOPMENT_RULES.md`。
