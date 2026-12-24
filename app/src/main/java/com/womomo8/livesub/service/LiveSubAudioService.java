@@ -108,7 +108,7 @@ public final class LiveSubAudioService extends Service {
 
         Log.i(TAG,
                 "Subtitle records restored: "
-                        + subtitleRecords.getAll().size());
+                        + subtitleRecords.countAll());
     }
     
     @Override
