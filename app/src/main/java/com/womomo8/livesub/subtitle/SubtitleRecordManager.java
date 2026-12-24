@@ -1,6 +1,8 @@
 
 package com.womomo8.livesub.subtitle;
 
+import android.content.Context;
+
 import com.womomo8.livesub.speech.SpeechResult;
 
 import java.util.ArrayList;
@@ -20,12 +22,15 @@ import java.util.Map;
  * 4. 拒绝过期、乱序和 FINAL 之后的识别结果。
  * 5. 校验异步翻译结果的字幕身份和版本。
  * 6. 为后续显示调度提供字幕记录快照。
+ * 7. 将所有有效字幕记录可靠持久保存。
  *
  * 本类不负责 ASR、时间轴映射、翻译执行或字幕显示。
  *
  * 所有公开的数据操作均使用 synchronized 保证线程安全。
  */
 public final class SubtitleRecordManager {
+
+    private final SubtitleRecordDatabase database;
 
     /**
      * 当前有效播放会话。
@@ -41,9 +46,37 @@ public final class SubtitleRecordManager {
 
     /**
      * 识别片段身份与字幕记录之间的关联。
+     *
+     * 只存在于当前进程，不从数据库恢复。
      */
     private final Map<SegmentKey, SegmentState> segments =
             new HashMap<>();
+
+    /**
+     * 创建字幕管理器并恢复所有已保存记录。
+     *
+     * 活动会话和 ASR 片段关联不会从数据库恢复。
+     */
+    public SubtitleRecordManager(Context context) {
+        if (context == null) {
+            throw new IllegalArgumentException("context");
+        }
+
+        database = new SubtitleRecordDatabase(
+                context.getApplicationContext()
+        );
+
+        for (SubtitleRecord record : database.loadAll()) {
+            records.put(record.subtitleId, record);
+        }
+    }
+
+    /**
+     * 关闭数据库连接。
+     */
+    public synchronized void close() {
+        database.close();
+    }
 
     /**
      * 设置当前有效会话。
@@ -166,6 +199,9 @@ public final class SubtitleRecordManager {
                     result.isFinal
             );
 
+            // 必须先成功持久化，再更新内存状态。
+            database.save(record);
+
             segments.put(key, state);
             records.put(record.subtitleId, record);
 
@@ -232,6 +268,9 @@ public final class SubtitleRecordManager {
                         newStatus
                 );
 
+        // 数据库写入成功后，才更新内存和片段状态。
+        database.save(updatedRecord);
+
         records.put(
                 updatedRecord.subtitleId,
                 updatedRecord
@@ -293,6 +332,7 @@ public final class SubtitleRecordManager {
                     chineseStatus
             );
 
+            database.save(updated);
             records.put(subtitleId, updated);
             return true;
 
@@ -362,6 +402,7 @@ public final class SubtitleRecordManager {
                     endTimeUs
             );
 
+            database.save(updated);
             records.put(subtitleId, updated);
             return true;
 
