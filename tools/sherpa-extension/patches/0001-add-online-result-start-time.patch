@@ -1,14 +1,11 @@
 diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 --- a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
 +++ b/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineRecognizerResult.java
-@@ -5,12 +5,14 @@
- public class OnlineRecognizerResult {
-     private final String text;
-     private final String[] tokens;
+@@ -8,2 +8,3 @@
      private final float[] timestamps;
      private final float[] ysProbs;
 +    private final float startTime;
-
+@@ -11,6 +12,7 @@
 -    public OnlineRecognizerResult(String text, String[] tokens, float[] timestamps, float[] ysProbs) {
 +    public OnlineRecognizerResult(String text, String[] tokens, float[] timestamps, float[] ysProbs, float startTime) {
          this.text = text;
@@ -17,17 +14,11 @@ diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineReco
          this.ysProbs = ysProbs;
 +        this.startTime = startTime;
      }
-
-     public String getText() {
-@@ -26,8 +28,12 @@
-     public float[] getTimestamps() {
-         return timestamps;
-     }
-
+@@ -30,5 +32,9 @@
      public float[] getYsProbs() {
          return ysProbs;
      }
-
+ 
 +    public float getStartTime() {
 +        return startTime;
 +    }
@@ -36,26 +27,12 @@ diff --git a/sherpa-onnx/java-api/src/main/java/com/k2fsa/sherpa/onnx/OnlineReco
 diff --git a/sherpa-onnx/jni/online-recognizer.cc b/sherpa-onnx/jni/online-recognizer.cc
 --- a/sherpa-onnx/jni/online-recognizer.cc
 +++ b/sherpa-onnx/jni/online-recognizer.cc
-@@ -402,11 +402,11 @@
-     return nullptr;
-   }
-
-   // Find the OnlineRecognizerResult class
-   jclass cls = env->FindClass("com/k2fsa/sherpa/onnx/OnlineRecognizerResult");
-   if (cls == nullptr) {
-     SHERPA_ONNX_LOGE("Failed to find class OnlineRecognizerResult");
-     return nullptr;
-   }
-
+@@ -405,3 +405,3 @@
    // Find the constructor: (String, String[], float[], float[])V
    jmethodID ctor = env->GetMethodID(
 -      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[F)V");
 +      cls, "<init>", "(Ljava/lang/String;[Ljava/lang/String;[F[FF)V");
-
-@@ -430,4 +430,5 @@
-   env->SetFloatArrayRegion(ys_probs, 0, result.ys_probs.size(),
-                            result.ys_probs.data());
-
+@@ -433,2 +433,3 @@
    // Construct and return OnlineRecognizerResult
 -  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs);
 +  jobject obj = env->NewObject(cls, ctor, text, tokens, timestamps, ys_probs,
