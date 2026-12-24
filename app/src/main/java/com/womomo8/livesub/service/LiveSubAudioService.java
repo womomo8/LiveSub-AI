@@ -282,6 +282,7 @@ public final class LiveSubAudioService extends Service {
                                         + "English subtitle is preserved",
                                 timelineSaveError);
                     }
+                }
 
                 Log.i(TAG,
                         (result.isFinal
