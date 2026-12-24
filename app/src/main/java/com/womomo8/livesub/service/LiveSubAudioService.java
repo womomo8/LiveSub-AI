@@ -209,6 +209,7 @@ public final class LiveSubAudioService extends Service {
 
         if (initializationCancelled) {
             engine.close();
+            finishWithoutInput();
             return;
         }
 
@@ -886,17 +887,63 @@ public final class LiveSubAudioService extends Service {
         }
     }
 
+    /**
+     * 等待指定线程真正结束。
+     * 收到中断时仍继续等待，结束后恢复中断标记。
+     */
+    private static void joinUntilFinished(Thread thread) {
+        if (thread == null || thread == Thread.currentThread()) {
+            return;
+        }
+
+        boolean interrupted = false;
+
+        while (thread.isAlive()) {
+            try {
+                thread.join();
+            } catch (InterruptedException error) {
+                interrupted = true;
+            }
+        }
+
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     @Override
     public void onDestroy() {
+        // 主线程只请求停止，不在主线程等待工作线程。
         requestStop(false);
 
-        // Stop and join the ASR worker before closing subtitle storage.
-        closeEngine();
+        // 初始化线程可能还会创建排空线程。
+        // 因此先保存初始化线程，再由后台协调线程等待。
+        Thread initializer = initializationThread;
 
-        if (subtitleRecords != null) {
-            subtitleRecords.close();
-            subtitleRecords = null;
-        }
+        Thread shutdownCoordinator = new Thread(() -> {
+            // 第一步：等待初始化流程完全结束。
+            joinUntilFinished(initializer);
+
+            // 第二步：初始化结束后再读取排空线程。
+            Thread consumer = drainThread;
+            joinUntilFinished(consumer);
+
+            // 第三步：确保引擎关闭。
+            closeEngine();
+
+            // 第四步：所有可能写入字幕记录的工作流程结束后，
+            // 才关闭数据库。
+            SubtitleRecordManager manager = subtitleRecords;
+
+            if (manager != null) {
+                manager.close();
+                subtitleRecords = null;
+            }
+
+            Log.i(TAG, "Service shutdown completed");
+        }, "LiveSub-Shutdown");
+
+        shutdownCoordinator.start();
 
         super.onDestroy();
     }
