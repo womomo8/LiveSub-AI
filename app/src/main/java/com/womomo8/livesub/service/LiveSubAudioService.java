@@ -207,7 +207,10 @@ public final class LiveSubAudioService extends Service {
             }
         }
 
-            initializationThread = null;
+        if (initializationCancelled) {
+            engine.close();
+            return;
+        }
 
         engine.setListener(new SpeechEngine.Listener() {
             @Override
