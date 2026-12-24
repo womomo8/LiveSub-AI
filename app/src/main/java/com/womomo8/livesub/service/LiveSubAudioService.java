@@ -1091,7 +1091,6 @@ public void onResult(SpeechResult result) {
         }
 
         SpeechEngine engine = speechEngine;
-        speechEngine = null;
 
         boolean engineClosedSuccessfully = engine == null;
 
@@ -1105,21 +1104,27 @@ public void onResult(SpeechResult result) {
             }
         }
 
-        // 只有确认引擎已经关闭，才允许其他操作替换模型。
-        // 如果关闭异常，保留租约，避免潜在的模型文件并发替换。
-        if (engineClosedSuccessfully) {
-            SherpaOnnxModelManager.ModelUseLease lease =
-                    speechModelLease;
-            speechModelLease = null;
+        if (!engineClosedSuccessfully) {
+            // 关闭失败时保留引擎引用和模型租约。
+            // 恢复关闭状态，允许后续生命周期再次尝试关闭。
+            engineClosed.set(false);
+            return;
+        }
 
-            if (lease != null) {
-                try {
-                    lease.close();
-                } catch (Throwable error) {
-                    Log.e(TAG,
-                            "Unable to release English model lease",
-                            error);
-                }
+        // 只有引擎确认关闭后，才清除引用并释放模型租约。
+        speechEngine = null;
+
+        SherpaOnnxModelManager.ModelUseLease lease =
+                speechModelLease;
+        speechModelLease = null;
+
+        if (lease != null) {
+            try {
+                lease.close();
+            } catch (Throwable error) {
+                Log.e(TAG,
+                        "Unable to release English model lease",
+                        error);
             }
         }
     }
