@@ -27,11 +27,5 @@
             android:name=".service.LiveSubAudioService"
             android:enabled="true" />
 
-        <service
-            android:name=".service.SystemAudioCaptureService"
-            android:enabled="true"
-            android:exported="false"
-            android:process=":audio_capture" />
-
     </application>
 </manifest>
