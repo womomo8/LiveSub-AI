@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.service;
 
 import android.content.Context;
@@ -43,15 +44,24 @@ public final class LiveSubServiceStatus {
     public static final String START_FAILED =
             "START_FAILED";
 
+    private static volatile String lastStage = STOPPED;
+    private static volatile String lastMessage = "服务尚未启动";
+
     private LiveSubServiceStatus() {
         // Utility class.
     }
 
+    public static String getLastStage() {
+        return lastStage;
+    }
+
+    public static String getLastMessage() {
+        return lastMessage;
+    }
+
     /**
-     * 发布应用内部状态。
-     *
-     * setPackage() 限制广播接收范围，
-     * 避免向其他应用暴露内部运行状态。
+     * 发布应用内部状态，并保存最近一次状态，
+     * 供稍后进入前台的主页读取。
      */
     public static void publish(
             Context context,
@@ -64,15 +74,15 @@ public final class LiveSubServiceStatus {
             return;
         }
 
+        String safeMessage = message == null ? "" : message;
+
+        lastMessage = safeMessage;
+        lastStage = stage;
+
         Intent intent = new Intent(ACTION_STATUS);
-
         intent.setPackage(context.getPackageName());
-
         intent.putExtra(EXTRA_STAGE, stage);
-        intent.putExtra(
-                EXTRA_MESSAGE,
-                message == null ? "" : message
-        );
+        intent.putExtra(EXTRA_MESSAGE, safeMessage);
 
         context.sendBroadcast(intent);
     }
