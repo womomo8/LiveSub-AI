@@ -116,7 +116,7 @@ public final class LiveSubAudioService extends Service {
     // The next available frame must begin a fresh timeline segment.
     private boolean asrInputGapPending;
     private String pendingDiscontinuityReason;
-
+      
     @Override
     public void onCreate() {
         super.onCreate();
@@ -197,6 +197,8 @@ public final class LiveSubAudioService extends Service {
 
         AudioSession session = sessions.begin();
         activeSession = session;
+
+        beginStatusSession(session);
 
         // Activate subtitle collection for this exact session.
         subtitleRecords.setActiveSession(
@@ -469,6 +471,14 @@ public void onResult(SpeechResult result) {
                 return;
             }
 
+            publishSessionStatus(
+                    session,
+                    1,
+                    LiveSubServiceStatus.CAPTURE_CONNECTING,
+                    "英文识别引擎已初始化，正在连接系统音频采集服务",
+                    false
+            );
+
             AudioCaptureClient createdCaptureClient =
                     new AudioCaptureClient(
                             getApplicationContext(),
@@ -481,13 +491,64 @@ public void onResult(SpeechResult result) {
                             "System audio capture error at " + stage,
                             error);
 
-                    updateNotification(
-                            "系统音频输入异常：" + stage
+                    String detail = error == null
+                            ? "未知错误"
+                            : error.getMessage();
+
+                    if (detail == null || detail.trim().isEmpty()) {
+                        detail = error == null
+                                ? "未知错误"
+                                : error.toString();
+                    }
+
+                    if (!stopRequested) {
+                        publishSessionStatus(
+                                session,
+                                6,
+                                LiveSubServiceStatus.CAPTURE_ERROR,
+                                "系统音频采集失败：" + stage + "；" + detail,
+                                true
+                        );
+
+                        updateNotification(
+                                "系统音频输入异常：" + stage
+                        );
+                    }
+                }
+
+                @Override
+                public void onFirstFrame(AudioSession receivedSession) {
+                    if (receivedSession == null
+                            || !receivedSession.sessionId.equals(
+                                    session.sessionId)
+                            || receivedSession.generation
+                                    != session.generation) {
+                        return;
+                    }
+
+                    publishSessionStatus(
+                            receivedSession,
+                            3,
+                            LiveSubServiceStatus.PCM_RECEIVED,
+                            "已收到首帧 PCM，音频帧已进入核心进程队列",
+                            false
                     );
+
+                    Log.i(TAG,
+                            "First PCM frame received by core process: "
+                                    + receivedSession.sessionId
+                                    + " generation="
+                                    + receivedSession.generation);
                 }
 
                 @Override
                 public void onStopped(AudioSession ended) {
+                    if (ended == null
+                            || !ended.sessionId.equals(session.sessionId)
+                            || ended.generation != session.generation) {
+                        return;
+                    }
+
                     Log.i(TAG,
                             "System audio capture stopped: "
                                     + ended.sessionId
@@ -517,9 +578,23 @@ public void onResult(SpeechResult result) {
              * the shared-memory handle. It runs on this initializer
              * worker, never on the main thread.
              */
-            createdCaptureClient.start(
+            boolean startAccepted = createdCaptureClient.start(
                     session,
                     currentTimelineSegmentId
+            );
+
+            if (!startAccepted) {
+                throw new IllegalStateException(
+                        "系统音频采集服务未接受启动请求"
+                );
+            }
+
+            publishSessionStatus(
+                    session,
+                    2,
+                    LiveSubServiceStatus.CAPTURE_STARTED,
+                    "系统音频采集服务已接受启动请求，正在等待首帧 PCM",
+                    false
             );
 
             // STOP may have arrived while binding or starting capture.
@@ -1101,8 +1176,90 @@ private void startTranslationInitialization(AudioSession session) {
         return existingReason + "|" + newReason;
     }
 
+    private final Object serviceStatusLock = new Object();
+
+    private String serviceStatusSessionId;
+    private long serviceStatusGeneration = -1L;
+    private int serviceStatusRank = -1;
+    private boolean serviceStatusTerminal;
+
+    private void beginStatusSession(AudioSession session) {
+        if (session == null) {
+            return;
+        }
+
+        synchronized (serviceStatusLock) {
+            serviceStatusSessionId = session.sessionId;
+            serviceStatusGeneration = session.generation;
+            serviceStatusRank = -1;
+            serviceStatusTerminal = false;
+
+            publishStatusLocked(
+                    LiveSubServiceStatus.ENGINE_INITIALIZING,
+                    "正在初始化英文语音识别引擎"
+            );
+
+            serviceStatusRank = 0;
+        }
+    }
+
+    private boolean isCurrentStatusSession(AudioSession session) {
+        if (session == null) {
+            return false;
+        }
+
+        synchronized (serviceStatusLock) {
+            return session.sessionId.equals(serviceStatusSessionId)
+                    && session.generation == serviceStatusGeneration;
+        }
+    }
+
+    private void publishSessionStatus(
+            AudioSession session,
+            int rank,
+            String stage,
+            String message,
+            boolean terminal) {
+
+        if (session == null || stage == null) {
+            return;
+        }
+
+        synchronized (serviceStatusLock) {
+            if (!session.sessionId.equals(serviceStatusSessionId)
+                    || session.generation != serviceStatusGeneration) {
+                return;
+            }
+
+            if (serviceStatusTerminal) {
+                return;
+            }
+
+            if (!terminal && rank < serviceStatusRank) {
+                return;
+            }
+
+            publishStatusLocked(stage, message);
+
+            serviceStatusRank = terminal ? Integer.MAX_VALUE : rank;
+
+            if (terminal) {
+                serviceStatusTerminal = true;
+            }
+        }
+    }
+
+    private void publishStatusLocked(String stage, String message) {
+        LiveSubServiceStatus.publish(
+                getApplicationContext(),
+                stage,
+                message
+        );
+    }
+    
     private void requestStop(boolean updateStatus) {
         AudioCaptureClient activeCapture;
+        AudioSession session;
 
         synchronized (this) {
             if (stopRequested) {
@@ -1111,11 +1268,20 @@ private void startTranslationInitialization(AudioSession session) {
 
             stopRequested = true;
             activeCapture = captureClient;
+            session = activeSession;
 
             if (activeCapture == null) {
                 inputStopped = true;
             }
         }
+
+        publishSessionStatus(
+                session,
+                4,
+                LiveSubServiceStatus.STOPPING,
+                "正在停止音频采集并处理剩余识别数据",
+                false
+        );
 
         if (updateStatus) {
             updateNotification(
@@ -1123,20 +1289,16 @@ private void startTranslationInitialization(AudioSession session) {
             );
         }
 
-        if (activeCapture != null) {
-            AudioSession session = activeSession;
-
-            if (session != null) {
-                try {
-                    activeCapture.stop(
-                            session.sessionId,
-                            session.generation
-                    );
-                } catch (Throwable error) {
-                    Log.e(TAG,
-                            "Unable to stop system audio capture",
-                            error);
-                }
+        if (activeCapture != null && session != null) {
+            try {
+                activeCapture.stop(
+                        session.sessionId,
+                        session.generation
+                );
+            } catch (Throwable error) {
+                Log.e(TAG,
+                        "Unable to stop system audio capture",
+                        error);
             }
         }
     }
@@ -1266,8 +1428,18 @@ private void startTranslationInitialization(AudioSession session) {
         shutdownTranslationAndWait();
         clearActiveSubtitleSession();
 
+        AudioSession session = activeSession;
+
         sessions.end();
         activeSession = null;
+
+        publishSessionStatus(
+                session,
+                5,
+                LiveSubServiceStatus.STOPPED,
+                "服务已停止，资源清理完成",
+                true
+        );
 
         pipelineStarted.set(false);
 
@@ -1281,11 +1453,21 @@ private void startTranslationInitialization(AudioSession session) {
         shutdownTranslationAndWait();
         clearActiveSubtitleSession();
 
+        AudioSession session = activeSession;
+
         sessions.end();
         activeSession = null;
 
         captureClient = null;
         drainThread = null;
+
+        publishSessionStatus(
+                session,
+                5,
+                LiveSubServiceStatus.STOPPED,
+                "服务已停止，音频队列和识别流程已完成清理",
+                true
+        );
 
         pipelineStarted.set(false);
 
