@@ -1,3 +1,4 @@
+
 package com.womomo8.livesub.audio.ipc;
 
 import android.content.ComponentName;
@@ -5,7 +6,6 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.IBinder;
-import android.os.RemoteException;
 import android.os.SharedMemory;
 import android.util.Log;
 
@@ -36,6 +36,8 @@ public final class AudioCaptureClient {
     public interface Listener {
         void onError(String stage, Throwable error);
 
+        void onFirstFrame(AudioSession session);
+
         void onStopped(AudioSession session);
     }
 
@@ -57,9 +59,10 @@ public final class AudioCaptureClient {
     private boolean stopRequested;
     private boolean stopRequestSent;
     private boolean stopNotified;
+    private boolean firstFrameNotified;
 
     /*
-     * 新增：缓存启动 Binder 请求期间收到的远程错误。
+     * 缓存启动 Binder 请求期间收到的远程错误。
      *
      * 这些字段必须由 lock 保护。
      */
@@ -166,6 +169,7 @@ public final class AudioCaptureClient {
 
             String errorStage = null;
             Throwable frameError = null;
+            AudioSession firstFrameSession = null;
 
             /*
              * 共享内存读取和队列提交在 lock 内完成。
@@ -226,7 +230,11 @@ public final class AudioCaptureClient {
                         );
 
                         frames.offer(frame);
-                        return true;
+
+                        if (!firstFrameNotified) {
+                            firstFrameNotified = true;
+                            firstFrameSession = session;
+                        }
 
                     } catch (Throwable error) {
                         errorStage = "pcm-receive";
@@ -235,8 +243,16 @@ public final class AudioCaptureClient {
                 }
             }
 
-            reportError(errorStage, frameError);
-            return false;
+            if (frameError != null) {
+                reportError(errorStage, frameError);
+                return false;
+            }
+
+            if (firstFrameSession != null) {
+                notifyFirstFrame(firstFrameSession);
+            }
+
+            return true;
         }
 
         @Override
@@ -362,22 +378,27 @@ public final class AudioCaptureClient {
         }
 
         /*
+         * 单次使用检查放在资源初始化 try/catch 之外。
+         * 重复调用不能进入异常清理流程，否则可能误清理已有会话。
+         */
+        synchronized (lock) {
+            if (startUsed) {
+                throw new IllegalStateException(
+                        "Audio capture client can only be used once");
+            }
+
+            startUsed = true;
+            activeSession = session;
+            activeTimelineSegmentId = timelineSegmentId;
+        }
+
+        /*
          * 初始化和 bindService 调用在同一把锁内。
          * bound 与 bindService 的返回结果一起更新，
          * 避免 stop 与 bind 返回之间出现解绑竞态。
          */
         try {
             synchronized (lock) {
-
-                if (startUsed) {
-                    throw new IllegalStateException(
-                            "Audio capture client can only be used once");
-                }
-
-                startUsed = true;
-                activeSession = session;
-                activeTimelineSegmentId = timelineSegmentId;
-
                 pcmBuffer = SharedPcmBuffer.createReaderOwner(
                         "LiveSub-PCM-" + session.generation,
                         SharedPcmBuffer.DEFAULT_CAPACITY_SHORTS
@@ -403,7 +424,7 @@ public final class AudioCaptureClient {
             }
 
         } catch (Throwable error) {
-            completeTermination(false);
+            completeTermination(true);
             rethrow(error);
             return false;
         }
@@ -418,12 +439,12 @@ public final class AudioCaptureClient {
 
         } catch (InterruptedException error) {
             Thread.currentThread().interrupt();
-            completeTermination(false);
+            completeTermination(true);
             throw error;
         }
 
         if (!connected) {
-            completeTermination(false);
+            completeTermination(true);
 
             throw new IllegalStateException(
                     "Timed out waiting for capture service connection");
@@ -455,13 +476,7 @@ public final class AudioCaptureClient {
 
         if (service == null || buffer == null) {
 
-            boolean shouldNotify;
-
-            synchronized (lock) {
-                shouldNotify = stopRequested || remoteStopped;
-            }
-
-            completeTermination(shouldNotify);
+            completeTermination(true);
 
             throw new IllegalStateException(
                     "Capture service or shared memory is unavailable");
@@ -488,7 +503,6 @@ public final class AudioCaptureClient {
         }
 
         boolean shouldSendStop;
-        boolean shouldNotify;
         boolean shouldFailStart;
         boolean remoteAlreadyStopped;
 
@@ -523,8 +537,8 @@ public final class AudioCaptureClient {
                 stopRequested = true;
                 started = false;
             }
+
             remoteAlreadyStopped = remoteStopped;
-            shouldNotify = stopRequested || remoteStopped;
 
             shouldSendStop = startError == null
                     && accepted
@@ -564,7 +578,7 @@ public final class AudioCaptureClient {
             reportError(deferredErrorStage, deferredError);
 
             if (!accepted || startError != null || remoteAlreadyStopped) {
-                completeTermination(shouldNotify);
+                completeTermination(true);
             }
 
             throw new IllegalStateException(
@@ -579,7 +593,7 @@ public final class AudioCaptureClient {
                 reportError("binder-start", startError);
             }
 
-            completeTermination(shouldNotify);
+            completeTermination(true);
 
             if (startError != null) {
                 rethrow(startError);
@@ -591,9 +605,7 @@ public final class AudioCaptureClient {
 
         if (shouldFailStart) {
 
-            if (!accepted || startError != null || remoteAlreadyStopped) {
-                completeTermination(shouldNotify);
-            }
+            completeTermination(true);
 
             throw new IllegalStateException(
                     "Capture session ended during startup");
@@ -815,6 +827,24 @@ public final class AudioCaptureClient {
         return activeSession != null
                 && activeSession.sessionId.equals(sessionId)
                 && activeSession.generation == generation;
+    }
+
+    /**
+     * 首帧 PCM 已成功进入音频帧队列后通知上层。
+     * 回调必须在 lock 外执行，避免上层回调反向调用 stop() 时死锁。
+     */
+    private void notifyFirstFrame(AudioSession session) {
+        Listener target = listener;
+
+        if (target != null) {
+            try {
+                target.onFirstFrame(session);
+            } catch (Throwable callbackError) {
+                Log.e(TAG,
+                        "Capture first-frame listener failed",
+                        callbackError);
+            }
+        }
     }
 
     /**
