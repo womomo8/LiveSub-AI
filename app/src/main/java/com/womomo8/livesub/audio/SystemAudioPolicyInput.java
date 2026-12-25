@@ -16,7 +16,6 @@ import java.lang.reflect.Method;
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Android 9 REMOTE_SUBMIX adapter; target-device behavior is not yet verified. */
 public final class SystemAudioPolicyInput implements AudioInput {
     private static final int SAMPLE_RATE = 48000;
     private static final int READ_SHORTS = 4096;
@@ -28,8 +27,6 @@ public final class SystemAudioPolicyInput implements AudioInput {
     private volatile Thread worker;
     private volatile Listener listener;
     private volatile AudioSession session;
-
-    // Supplied by LiveSubAudioService; this class never generates timeline IDs.
     private volatile String timelineSegmentId;
 
     private long sequence;
@@ -116,7 +113,6 @@ public final class SystemAudioPolicyInput implements AudioInput {
                 throw new IllegalStateException("AudioRecord did not enter RECORDING");
             }
 
-            // Publish resources only after the entire input chain is initialized.
             policy = createdPolicy;
             record = createdRecord;
             running.set(true);
@@ -158,9 +154,6 @@ public final class SystemAudioPolicyInput implements AudioInput {
                 );
 
                 if (count > 0) {
-                    // Capture the monotonic clock immediately after read() returns.
-                    // Do this before PCM validation and copying so those operations
-                    // do not shift the estimated audio block start time.
                     long readCompletedTimeUs =
                             SystemClock.elapsedRealtimeNanos() / 1000L;
 
