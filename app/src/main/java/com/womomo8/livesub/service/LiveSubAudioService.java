@@ -590,19 +590,26 @@ updateNotification(
     }
 
 
-    private void startTranslationInitialization(AudioSession session) {
-        if (session == null || stopRequested) return;
-        synchronized (translationLock) {
-            if (translationSessionEnded
-                    || translationInitializationThread != null
-                    || translationCoordinator != null) return;
-            Thread worker = new Thread(
-                    () -> initializeTranslation(session),
-                    "LiveSub-Translation-Init");
-            translationInitializationThread = worker;
-            worker.start();
+private void startTranslationInitialization(AudioSession session) {
+    if (session == null) return;
+
+    synchronized (translationLock) {
+        if (stopRequested
+                || translationSessionEnded
+                || translationInitializationThread != null
+                || translationCoordinator != null) {
+            return;
         }
+
+        Thread worker = new Thread(
+                () -> initializeTranslation(session),
+                "LiveSub-Translation-Init"
+        );
+
+        translationInitializationThread = worker;
+        worker.start();
     }
+}
 
     private void initializeTranslation(AudioSession session) {
         VoxNexusTranslationEngine engine = null;
@@ -673,26 +680,37 @@ updateNotification(
         } catch (Throwable error) {
             Log.e(TAG, "Local Chinese translation initialization failed; "
                     + "English subtitles remain available", error);
-        } finally {
-            if (!ownershipTransferred) {
-                if (submitter != null) submitter.shutdownNow();
-                if (coordinator != null) {
-                    try {
-                        coordinator.close();
-                    } catch (Throwable closeError) {
-                        Log.e(TAG, "Unable to close unpublished translation coordinator", closeError);
-                    }
-                } else if (engine != null) {
-                    try {
-                        engine.close();
-                    } catch (Throwable closeError) {
-                        Log.e(TAG, "Unable to close translation engine after initialization failure", closeError);
-                    }
-                }
+finally {
+    if (!ownershipTransferred) {
+        if (submitter != null) {
+            submitter.shutdownNow();
+        }
+
+        if (coordinator != null) {
+            try {
+                coordinator.close();
+            } catch (Throwable closeError) {
+                Log.e(TAG,
+                        "Unable to close unpublished translation coordinator",
+                        closeError);
             }
+        } else if (engine != null) {
+            try {
+                engine.close();
+            } catch (Throwable closeError) {
+                Log.e(TAG,
+                        "Unable to close translation engine after initialization failure",
+                        closeError);
+            }
+        }
+    }
+
+    synchronized (translationLock) {
+        if (translationInitializationThread == Thread.currentThread()) {
             translationInitializationThread = null;
         }
     }
+}
 
     private void submitTranslationIfEligible(SubtitleRecord record) {
         if (record == null || record.englishText == null
@@ -738,41 +756,58 @@ updateNotification(
         }
     }
 
-    private void shutdownTranslationAndWait() {
-        synchronized (translationShutdownLock) {
-            Thread initializer = translationInitializationThread;
-            joinUntilFinished(initializer);
-            ThreadPoolExecutor submitter;
-            synchronized (translationLock) {
-                translationSessionEnded = true;
-                pendingTranslationRecords.clear();
-                submitter = translationSubmissionExecutor;
-                translationSubmissionExecutor = null;
-            }
-            if (submitter != null) {
-                submitter.shutdown();
-                boolean interrupted = false;
-                while (!submitter.isTerminated()) {
-                    try {
-                        submitter.awaitTermination(1L, TimeUnit.SECONDS);
-                    } catch (InterruptedException error) {
-                        interrupted = true;
-                    }
-                }
-                if (interrupted) Thread.currentThread().interrupt();
-            }
-            TranslationCoordinator coordinator = translationCoordinator;
-            if (coordinator != null) {
+private void shutdownTranslationAndWait() {
+    synchronized (translationShutdownLock) {
+        Thread initializer;
+
+        synchronized (translationLock) {
+            translationSessionEnded = true;
+            pendingTranslationRecords.clear();
+            initializer = translationInitializationThread;
+        }
+
+        joinUntilFinished(initializer);
+
+        ThreadPoolExecutor submitter;
+        TranslationCoordinator coordinator;
+
+        synchronized (translationLock) {
+            submitter = translationSubmissionExecutor;
+            translationSubmissionExecutor = null;
+
+            coordinator = translationCoordinator;
+            translationCoordinator = null;
+        }
+
+        if (submitter != null) {
+            submitter.shutdown();
+
+            boolean interrupted = false;
+
+            while (!submitter.isTerminated()) {
                 try {
-                    coordinator.close();
-                } catch (Throwable error) {
-                    Log.e(TAG, "Unable to close translation coordinator", error);
-                } finally {
-                    synchronized (translationLock) {
-                        if (translationCoordinator == coordinator) translationCoordinator = null;
-                    }
+                    submitter.awaitTermination(1L, TimeUnit.SECONDS);
+                } catch (InterruptedException error) {
+                    interrupted = true;
                 }
             }
+
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+
+        if (coordinator != null) {
+            try {
+                coordinator.close();
+            } catch (Throwable error) {
+                Log.e(TAG,
+                        "Unable to close translation coordinator",
+                        error);
+            }
+        }
+    }
+}
         }
     }
         private void drainFrames() {
