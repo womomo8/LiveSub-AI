@@ -44,19 +44,37 @@ public final class LiveSubServiceStatus {
     public static final String START_FAILED =
             "START_FAILED";
 
-    private static volatile String lastStage = STOPPED;
-    private static volatile String lastMessage = "服务尚未启动";
+    /**
+     * 不可变状态快照，保证阶段和消息来自同一次发布。
+     */
+    public static final class Snapshot {
+
+        public final String stage;
+        public final String message;
+
+        private Snapshot(String stage, String message) {
+            this.stage = stage;
+            this.message = message;
+        }
+    }
+
+    private static volatile Snapshot lastSnapshot =
+            new Snapshot(STOPPED, "服务尚未启动");
 
     private LiveSubServiceStatus() {
         // Utility class.
     }
 
+    public static Snapshot getLastSnapshot() {
+        return lastSnapshot;
+    }
+
     public static String getLastStage() {
-        return lastStage;
+        return lastSnapshot.stage;
     }
 
     public static String getLastMessage() {
-        return lastMessage;
+        return lastSnapshot.message;
     }
 
     /**
@@ -76,13 +94,15 @@ public final class LiveSubServiceStatus {
 
         String safeMessage = message == null ? "" : message;
 
-        lastMessage = safeMessage;
-        lastStage = stage;
+        Snapshot snapshot = new Snapshot(stage, safeMessage);
+
+        // 单次 volatile 写入，避免读取到不匹配的阶段和消息。
+        lastSnapshot = snapshot;
 
         Intent intent = new Intent(ACTION_STATUS);
         intent.setPackage(context.getPackageName());
-        intent.putExtra(EXTRA_STAGE, stage);
-        intent.putExtra(EXTRA_MESSAGE, safeMessage);
+        intent.putExtra(EXTRA_STAGE, snapshot.stage);
+        intent.putExtra(EXTRA_MESSAGE, snapshot.message);
 
         context.sendBroadcast(intent);
     }
