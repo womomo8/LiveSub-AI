@@ -562,7 +562,7 @@ public final class AudioCaptureClient {
 
             reportError(deferredErrorStage, deferredError);
 
-            if (!accepted || startError != null || shouldNotify) {
+        if (!accepted || startError != null || remoteAlreadyStopped) {
                 completeTermination(shouldNotify);
             }
 
