@@ -1,4 +1,3 @@
-
 package com.womomo8.livesub.audio.ipc;
 
 import android.content.Context;
@@ -12,7 +11,8 @@ public final class AudioCaptureClient {
     public interface Listener {
         void onError(String stage, Throwable error);
 
-        void onFirstFrame(AudioSession session);
+        default void onFirstFrame(AudioSession session) {
+        }
 
         void onStopped(AudioSession session);
     }
