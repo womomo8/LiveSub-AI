@@ -680,7 +680,7 @@ private void startTranslationInitialization(AudioSession session) {
         } catch (Throwable error) {
             Log.e(TAG, "Local Chinese translation initialization failed; "
                     + "English subtitles remain available", error);
-finally {
+        } finally {
     if (!ownershipTransferred) {
         if (submitter != null) {
             submitter.shutdownNow();
@@ -808,8 +808,6 @@ private void shutdownTranslationAndWait() {
         }
     }
 }
-        }
-    }
         private void drainFrames() {
         long lastLog = System.currentTimeMillis();
 
