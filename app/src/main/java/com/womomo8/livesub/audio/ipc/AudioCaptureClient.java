@@ -490,6 +490,7 @@ public final class AudioCaptureClient {
         boolean shouldSendStop;
         boolean shouldNotify;
         boolean shouldFailStart;
+        boolean remoteAlreadyStopped;
 
         String deferredErrorStage;
         Throwable deferredError;
@@ -522,7 +523,7 @@ public final class AudioCaptureClient {
                 stopRequested = true;
                 started = false;
             }
-
+            remoteAlreadyStopped = remoteStopped;
             shouldNotify = stopRequested || remoteStopped;
 
             shouldSendStop = startError == null
@@ -562,7 +563,7 @@ public final class AudioCaptureClient {
 
             reportError(deferredErrorStage, deferredError);
 
-        if (!accepted || startError != null || remoteAlreadyStopped) {
+            if (!accepted || startError != null || remoteAlreadyStopped) {
                 completeTermination(shouldNotify);
             }
 
