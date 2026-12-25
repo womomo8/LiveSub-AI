@@ -591,7 +591,9 @@ public final class AudioCaptureClient {
 
         if (shouldFailStart) {
 
-            completeTermination(true);
+            if (!accepted || startError != null || remoteAlreadyStopped) {
+                completeTermination(shouldNotify);
+            }
 
             throw new IllegalStateException(
                     "Capture session ended during startup");
