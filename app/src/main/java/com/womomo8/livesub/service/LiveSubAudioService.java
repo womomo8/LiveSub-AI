@@ -1224,7 +1224,7 @@ private void startTranslationInitialization(AudioSession session) {
             Log.e(TAG, "Unable to display accepted English subtitle", error);
         }
     }
-        private void updateSubtitleDisplay(SubtitleRecord record) {
+    private void updateSubtitleDisplay(SubtitleRecord record) {
         SubtitleDisplayController display = subtitleDisplay;
 
         if (display == null || record == null) return;
