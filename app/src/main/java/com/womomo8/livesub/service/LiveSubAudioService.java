@@ -622,6 +622,8 @@ public void onResult(SpeechResult result) {
                     "Unable to initialize or start ASR pipeline",
                     error);
 
+            boolean stoppingBeforeError = stopRequested;
+
             stopRequested = true;
 
             AudioCaptureClient activeCapture = captureClient;
@@ -640,15 +642,25 @@ public void onResult(SpeechResult result) {
                 inputStopped = true;
             }
 
-String errorMessage = error.getMessage();
+            String errorMessage = error.getMessage();
 
-if (errorMessage == null || errorMessage.trim().isEmpty()) {
-    errorMessage = error.toString();
-}
+            if (errorMessage == null || errorMessage.trim().isEmpty()) {
+                errorMessage = error.toString();
+            }
 
-updateNotification(
-        "启动失败：" + errorMessage
-);
+            if (!stoppingBeforeError) {
+                publishSessionStatus(
+                        session,
+                        6,
+                        LiveSubServiceStatus.START_FAILED,
+                        "服务启动失败：" + errorMessage,
+                        true
+                );
+
+                updateNotification(
+                        "启动失败：" + errorMessage
+                );
+            }
 
             Thread consumer = drainThread;
 
