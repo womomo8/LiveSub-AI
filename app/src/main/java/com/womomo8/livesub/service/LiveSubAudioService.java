@@ -823,7 +823,7 @@ private void startTranslationInitialization(AudioSession session) {
         }
     }
 
-        private void drainFrames() {
+    private void drainFrames() {
         long lastLog = System.currentTimeMillis();
 
         while (!inputStopped || frames.size() > 0) {
