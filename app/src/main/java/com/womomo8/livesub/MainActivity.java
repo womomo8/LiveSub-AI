@@ -1047,6 +1047,56 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+
+        if (!serviceStatusReceiverRegistered) {
+            registerReceiver(
+                    serviceStatusReceiver,
+                    new IntentFilter(
+                            LiveSubServiceStatus.ACTION_STATUS
+                    )
+            );
+
+            serviceStatusReceiverRegistered = true;
+        }
+
+        // 注册完成后读取最新快照，避免错过启动前发布的状态。
+        renderServiceStatus(
+                LiveSubServiceStatus.getLastSnapshot()
+        );
+    }
+
+    @Override
+    protected void onStop() {
+        if (serviceStatusReceiverRegistered) {
+            unregisterReceiver(serviceStatusReceiver);
+            serviceStatusReceiverRegistered = false;
+        }
+
+        super.onStop();
+    }
+
+    private void renderServiceStatus(
+            LiveSubServiceStatus.Snapshot snapshot) {
+
+        if (serviceStatus == null || snapshot == null) {
+            return;
+        }
+
+        String message = snapshot.message;
+
+        if (message == null || message.trim().isEmpty()) {
+            message = snapshot.stage;
+        }
+
+        serviceStatus.setText(
+                "服务状态：" + message
+                        + "\n状态阶段：" + snapshot.stage
+        );
+    }
+    
+    @Override
     protected void onResume() {
 
         super.onResume();
