@@ -548,7 +548,6 @@ public void onResult(SpeechResult result) {
                     error);
 
             stopRequested = true;
-            inputStopped = true;
 
             AudioCaptureClient activeCapture = captureClient;
             if (activeCapture != null) {
@@ -562,6 +561,8 @@ public void onResult(SpeechResult result) {
                             "Unable to stop partially started audio capture",
                             stopError);
                 }
+            } else {
+                inputStopped = true;
             }
 
 String errorMessage = error.getMessage();
