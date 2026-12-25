@@ -756,58 +756,73 @@ private void startTranslationInitialization(AudioSession session) {
         }
     }
 
-private void shutdownTranslationAndWait() {
-    synchronized (translationShutdownLock) {
-        Thread initializer;
 
-        synchronized (translationLock) {
-            translationSessionEnded = true;
-            pendingTranslationRecords.clear();
-            initializer = translationInitializationThread;
-        }
+    private void shutdownTranslationAndWait() {
+        synchronized (translationShutdownLock) {
+            Thread initializer;
 
-        joinUntilFinished(initializer);
+            synchronized (translationLock) {
+                translationSessionEnded = true;
+                pendingTranslationRecords.clear();
+                initializer = translationInitializationThread;
+            }
 
-        ThreadPoolExecutor submitter;
-        TranslationCoordinator coordinator;
+            // 等待初始化线程结束，确保翻译执行器已经完成初始化。
+            joinUntilFinished(initializer);
 
-        synchronized (translationLock) {
-            submitter = translationSubmissionExecutor;
-            translationSubmissionExecutor = null;
+            ThreadPoolExecutor submitter;
+            TranslationCoordinator coordinator;
 
-            coordinator = translationCoordinator;
-            translationCoordinator = null;
-        }
+            synchronized (translationLock) {
+                submitter = translationSubmissionExecutor;
+                coordinator = translationCoordinator;
+            }
 
-        if (submitter != null) {
-            submitter.shutdown();
+            // 先停止接收新任务，再等待已经入队的任务执行完毕。
+            // 此时必须保留 translationCoordinator 引用，
+            // 否则队列中的任务会误判协调器已失效并直接退出。
+            if (submitter != null) {
+                submitter.shutdown();
 
-            boolean interrupted = false;
+                boolean interrupted = false;
 
-            while (!submitter.isTerminated()) {
-                try {
-                    submitter.awaitTermination(1L, TimeUnit.SECONDS);
-                } catch (InterruptedException error) {
-                    interrupted = true;
+                while (!submitter.isTerminated()) {
+                    try {
+                        submitter.awaitTermination(1L, TimeUnit.SECONDS);
+                    } catch (InterruptedException error) {
+                        interrupted = true;
+                    }
+                }
+
+                if (interrupted) {
+                    Thread.currentThread().interrupt();
                 }
             }
 
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
-        }
+            // 提交队列完全结束后，再清理共享引用。
+            synchronized (translationLock) {
+                if (translationSubmissionExecutor == submitter) {
+                    translationSubmissionExecutor = null;
+                }
 
-        if (coordinator != null) {
-            try {
-                coordinator.close();
-            } catch (Throwable error) {
-                Log.e(TAG,
-                        "Unable to close translation coordinator",
-                        error);
+                if (translationCoordinator == coordinator) {
+                    translationCoordinator = null;
+                }
+            }
+
+            // 最后关闭翻译协调器。
+            if (coordinator != null) {
+                try {
+                    coordinator.close();
+                } catch (Throwable error) {
+                    Log.e(TAG,
+                            "Unable to close translation coordinator",
+                            error);
+                }
             }
         }
     }
-}
+
         private void drainFrames() {
         long lastLog = System.currentTimeMillis();
 
