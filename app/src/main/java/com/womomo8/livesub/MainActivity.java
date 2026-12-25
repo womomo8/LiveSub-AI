@@ -3,8 +3,11 @@ package com.womomo8.livesub;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -17,6 +20,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.womomo8.livesub.service.LiveSubAudioService;
+import com.womomo8.livesub.service.LiveSubServiceStatus;
 import com.womomo8.livesub.speech.SherpaOnnxModelManager;
 import com.womomo8.livesub.subtitle.display.SubtitleDisplayController;
 import com.womomo8.livesub.subtitle.display.SubtitleDisplayPreferences;
@@ -45,6 +49,7 @@ public final class MainActivity extends Activity {
             });
 
     private TextView status;
+    private TextView serviceStatus;
     private TextView englishModelStatus;
     private TextView translationModelStatus;
     private TextView displayModeStatus;
@@ -58,6 +63,25 @@ public final class MainActivity extends Activity {
     private boolean waitingForOverlayPermission;
     private boolean modelOperationInProgress;
     private boolean startCheckInProgress;
+    private boolean serviceStatusReceiverRegistered;
+
+    private final BroadcastReceiver serviceStatusReceiver =
+            new BroadcastReceiver() {
+
+        @Override
+        public void onReceive(Context context, Intent intent) {
+
+            if (intent == null
+                    || !LiveSubServiceStatus.ACTION_STATUS.equals(
+                            intent.getAction())) {
+                return;
+            }
+
+            renderServiceStatus(
+                    LiveSubServiceStatus.getLastSnapshot()
+            );
+        }
+    };
 
     @Override
     protected void onCreate(Bundle state) {
@@ -152,6 +176,13 @@ public final class MainActivity extends Activity {
         status.setTextSize(15);
         status.setText("状态：待机");
         root.addView(status);
+
+        addSectionTitle(root, "服务实时状态");
+
+        serviceStatus = new TextView(this);
+        serviceStatus.setTextSize(15);
+        serviceStatus.setText("服务状态：服务尚未启动");
+        root.addView(serviceStatus);
 
         setContentView(scrollView);
 
