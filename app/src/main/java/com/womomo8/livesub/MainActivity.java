@@ -3,6 +3,7 @@ package com.womomo8.livesub;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
@@ -22,6 +23,8 @@ import com.womomo8.livesub.subtitle.display.SubtitleDisplayPreferences;
 import com.womomo8.livesub.translation.VoxNexusModelManager;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -29,6 +32,7 @@ public final class MainActivity extends Activity {
 
     private static final int REQUEST_RECORD_AUDIO = 2810;
     private static final int REQUEST_TRANSLATION_MODEL = 2811;
+    private static final int REQUEST_ENGLISH_MODEL = 2812;
 
     private static final ExecutorService MODEL_EXECUTOR =
             Executors.newSingleThreadExecutor(runnable -> {
@@ -47,6 +51,7 @@ public final class MainActivity extends Activity {
 
     private Button startButton;
     private Button englishDownloadButton;
+    private Button englishImportButton;
     private Button translationDownloadButton;
     private Button importModelButton;
 
@@ -114,6 +119,10 @@ public final class MainActivity extends Activity {
         englishDownloadButton.setText("下载英文识别模型");
         root.addView(englishDownloadButton);
 
+        englishImportButton = new Button(this);
+        englishImportButton.setText("从本地导入英文识别模型");
+        root.addView(englishImportButton);
+
         addSectionTitle(root, "中文翻译模型");
 
         translationModelStatus = new TextView(this);
@@ -148,6 +157,10 @@ public final class MainActivity extends Activity {
 
         englishDownloadButton.setOnClickListener(
                 v -> downloadEnglishModel()
+        );
+
+        englishImportButton.setOnClickListener(
+                v -> openEnglishModelPicker()
         );
 
         translationDownloadButton.setOnClickListener(
@@ -263,6 +276,7 @@ public final class MainActivity extends Activity {
         modelOperationInProgress = busy;
 
         englishDownloadButton.setEnabled(!busy);
+        englishImportButton.setEnabled(!busy);
         translationDownloadButton.setEnabled(!busy);
         importModelButton.setEnabled(!busy);
         startButton.setEnabled(!busy);
@@ -615,6 +629,47 @@ public final class MainActivity extends Activity {
         return message;
     }
 
+    /**
+     * 打开文件选择器，一次选择四个英文模型文件。
+     */
+    private void openEnglishModelPicker() {
+
+        if (modelOperationInProgress) {
+            return;
+        }
+
+        Intent intent = new Intent(
+                Intent.ACTION_OPEN_DOCUMENT
+        );
+
+        intent.addCategory(
+                Intent.CATEGORY_OPENABLE
+        );
+
+        intent.setType("*/*");
+
+        intent.putExtra(
+                Intent.EXTRA_ALLOW_MULTIPLE,
+                true
+        );
+
+        try {
+            startActivityForResult(
+                    intent,
+                    REQUEST_ENGLISH_MODEL
+            );
+
+        } catch (Exception error) {
+
+            englishModelStatus.setText(
+                    "英文模型：无法打开系统文件选择器"
+            );
+        }
+    }
+
+    /**
+     * 打开中文 GGUF 模型文件选择器。
+     */
     private void openTranslationModelPicker() {
 
         if (modelOperationInProgress) {
@@ -657,6 +712,41 @@ public final class MainActivity extends Activity {
                 data
         );
 
+        if (requestCode == REQUEST_ENGLISH_MODEL) {
+
+            if (resultCode != RESULT_OK || data == null) {
+
+                englishModelStatus.setText(
+                        "英文模型：未选择文件"
+                );
+
+                return;
+            }
+
+            List<Uri> selectedUris = new ArrayList<>();
+
+            ClipData clipData = data.getClipData();
+
+            if (clipData != null) {
+
+                for (int i = 0; i < clipData.getItemCount(); i++) {
+
+                    Uri uri = clipData.getItemAt(i).getUri();
+
+                    if (uri != null) {
+                        selectedUris.add(uri);
+                    }
+                }
+
+            } else if (data.getData() != null) {
+
+                selectedUris.add(data.getData());
+            }
+
+            importEnglishModel(selectedUris);
+            return;
+        }
+
         if (requestCode != REQUEST_TRANSLATION_MODEL) {
             return;
         }
@@ -675,6 +765,94 @@ public final class MainActivity extends Activity {
         importTranslationModel(data.getData());
     }
 
+    /**
+     * 导入四个 Sherpa-ONNX 英文模型文件。
+     */
+    private void importEnglishModel(List<Uri> sourceUris) {
+
+        if (modelOperationInProgress) {
+            return;
+        }
+
+        if (sourceUris == null || sourceUris.size() != 4) {
+
+            englishModelStatus.setText(
+                    "英文模型导入失败：必须选择四个文件"
+            );
+
+            status.setText("状态：英文模型文件数量不正确");
+            return;
+        }
+
+        setModelOperationState(true);
+
+        englishModelStatus.setText(
+                "英文模型：正在导入并检查四个文件"
+        );
+
+        status.setText("状态：正在导入英文识别模型");
+
+        MODEL_EXECUTOR.execute(() -> {
+
+            File importedDirectory = null;
+            Exception importError = null;
+
+            try {
+                importedDirectory =
+                        SherpaOnnxModelManager.importFiles(
+                                getApplicationContext(),
+                                sourceUris
+                        );
+
+            } catch (Exception error) {
+                importError = error;
+            }
+
+            final File resultDirectory = importedDirectory;
+            final Exception resultError = importError;
+
+            runOnUiThread(() -> {
+
+                if (isFinishing() || isDestroyed()) {
+                    return;
+                }
+
+                setModelOperationState(false);
+
+                if (resultError != null) {
+
+                    englishModelStatus.setText(
+                            "英文模型导入失败："
+                                    + getErrorMessage(resultError)
+                    );
+
+                    status.setText("状态：英文模型导入失败");
+                    return;
+                }
+
+                if (resultDirectory == null) {
+
+                    englishModelStatus.setText(
+                            "英文模型导入失败：没有返回安装目录"
+                    );
+
+                    return;
+                }
+
+                englishModelStatus.setText(
+                        "英文模型：导入成功，完整性检查通过"
+                );
+
+                status.setText(
+                        "状态：英文识别模型已准备"
+                );
+            });
+        });
+    }
+
+    /**
+     * 导入中文 GGUF 翻译模型。
+     */
     private void importTranslationModel(Uri sourceUri) {
 
         if (modelOperationInProgress) {
