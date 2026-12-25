@@ -38,12 +38,16 @@ public final class DirectAudioInputClient {
             Listener listener) {
 
         if (context == null || frames == null || listener == null) {
-            throw new IllegalArgumentException("Invalid audio input client arguments");
+            throw new IllegalArgumentException(
+                    "Invalid audio input client arguments");
         }
 
+        Context appContext = context.getApplicationContext();
+
         this.input = new SystemAudioPolicyInput(
-                context.getApplicationContext()
+                appContext != null ? appContext : context
         );
+
         this.frames = frames;
         this.listener = listener;
 
@@ -59,12 +63,13 @@ public final class DirectAudioInputClient {
 
     public void start(
             AudioSession session,
-            String timelineSegmentId) throws Exception {
+            String timelineSegmentId) {
 
         if (session == null
                 || timelineSegmentId == null
                 || timelineSegmentId.trim().isEmpty()) {
-            throw new IllegalArgumentException("Invalid audio session");
+            throw new IllegalArgumentException(
+                    "Invalid audio session");
         }
 
         synchronized (lock) {
@@ -78,7 +83,9 @@ public final class DirectAudioInputClient {
         }
 
         try {
-            controlExecutor.execute(() -> startInternal(session, timelineSegmentId));
+            controlExecutor.execute(
+                    () -> startInternal(session, timelineSegmentId)
+            );
         } catch (RejectedExecutionException error) {
             reportError("audio-start-schedule", error);
             notifyStopped(session);
@@ -89,11 +96,15 @@ public final class DirectAudioInputClient {
             AudioSession session,
             String timelineSegmentId) {
 
+        boolean cancelled;
+
         synchronized (lock) {
-            if (stopRequested || stoppedNotified) {
-                notifyStopped(session);
-                return;
-            }
+            cancelled = stopRequested || stoppedNotified;
+        }
+
+        if (cancelled) {
+            notifyStopped(session);
+            return;
         }
 
         try {
@@ -133,7 +144,10 @@ public final class DirectAudioInputClient {
         }
 
         boolean notifyFirstFrame = false;
-        AudioSession sessionToNotify = null;
+        AudioSession firstFrameSession = null;
+
+        String errorStage = null;
+        Throwable frameError = null;
 
         synchronized (lock) {
             if (stopRequested || stoppedNotified || activeSession == null) {
@@ -144,28 +158,39 @@ public final class DirectAudioInputClient {
                     || activeSession.generation != frame.generation
                     || !"system-audio".equals(frame.sourceId)
                     || activeTimelineSegmentId == null
-                    || !activeTimelineSegmentId.equals(frame.timelineSegmentId)) {
-                reportError(
-                        "audio-frame-identity",
-                        new IllegalStateException(
-                                "Audio frame identity does not match active session"
-                        )
+                    || !activeTimelineSegmentId.equals(
+                            frame.timelineSegmentId)) {
+
+                errorStage = "audio-frame-identity";
+                frameError = new IllegalStateException(
+                        "Audio frame identity does not match active session"
                 );
-                return;
-            }
 
-            frames.offer(frame);
+            } else {
+                try {
+                    frames.offer(frame);
 
-            if (!firstFrameNotified) {
-                firstFrameNotified = true;
-                notifyFirstFrame = true;
-                sessionToNotify = activeSession;
+                    if (!firstFrameNotified) {
+                        firstFrameNotified = true;
+                        notifyFirstFrame = true;
+                        firstFrameSession = activeSession;
+                    }
+
+                } catch (Throwable error) {
+                    errorStage = "audio-frame-queue";
+                    frameError = error;
+                }
             }
         }
 
-        if (notifyFirstFrame && sessionToNotify != null) {
+        if (frameError != null) {
+            reportError(errorStage, frameError);
+            return;
+        }
+
+        if (notifyFirstFrame && firstFrameSession != null) {
             try {
-                listener.onFirstFrame(sessionToNotify);
+                listener.onFirstFrame(firstFrameSession);
             } catch (Throwable ignored) {
             }
         }
@@ -189,7 +214,9 @@ public final class DirectAudioInputClient {
         }
 
         try {
-            controlExecutor.execute(() -> stopInternal(session));
+            controlExecutor.execute(
+                    () -> stopInternal(session)
+            );
         } catch (RejectedExecutionException error) {
             reportError("audio-stop-schedule", error);
             notifyStopped(session);
