@@ -564,9 +564,15 @@ public void onResult(SpeechResult result) {
                 }
             }
 
-            updateNotification(
-                    "启动失败：请检查模型文件和系统音频权限"
-            );
+String errorMessage = error.getMessage();
+
+if (errorMessage == null || errorMessage.trim().isEmpty()) {
+    errorMessage = error.toString();
+}
+
+updateNotification(
+        "启动失败：" + errorMessage
+);
 
             Thread consumer = drainThread;
 
