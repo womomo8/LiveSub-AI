@@ -705,12 +705,13 @@ private void startTranslationInitialization(AudioSession session) {
         }
     }
 
-    synchronized (translationLock) {
-        if (translationInitializationThread == Thread.currentThread()) {
-            translationInitializationThread = null;
+            synchronized (translationLock) {
+                if (translationInitializationThread == Thread.currentThread()) {
+                    translationInitializationThread = null;
+                }
+            }
         }
     }
-}
 
     private void submitTranslationIfEligible(SubtitleRecord record) {
         if (record == null || record.englishText == null
